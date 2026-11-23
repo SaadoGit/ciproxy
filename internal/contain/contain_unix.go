@@ -62,19 +62,34 @@ func exitOf(st *os.ProcessState) Exit {
 	return Exit{Code: st.ExitCode()}
 }
 
-// sweepNative kills a journaled group left by a dead worker, but only if it
-// is provably ours: no process has pid == PGID (the kernel does not reuse a
-// number while a group carries it), or that process started at LeaderStart.
+// sweepNative kills a journaled group left by a dead worker, but only if
+// sweepTarget proves it ours.
 func sweepNative(e Entry) error {
-	start, exists, err := procStart(e.PGID)
-	if err != nil {
+	ok, err := sweepTarget(e)
+	if !ok || err != nil {
 		return err
-	}
-	if exists && (e.LeaderStart == 0 || start != e.LeaderStart) {
-		return nil // an unrelated process reused the number
 	}
 	if err := syscall.Kill(-e.PGID, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return err
 	}
 	return nil
+}
+
+// sweepTarget decides whether group e.PGID is ours: the entry is from this
+// boot, and either no process has pid == PGID (within one boot the kernel
+// does not reuse a number while a group carries it) or that process started
+// at LeaderStart. PGID 0 and 1 (kill(-1) is everyone), the worker's own
+// group, and an entry of unknown start are never targets.
+func sweepTarget(e Entry) (bool, error) {
+	if e.PGID <= 1 || e.PGID == syscall.Getpgrp() || e.LeaderStart == 0 {
+		return false, nil
+	}
+	if cur, err := thisBoot(e.LeaderStart); !cur || err != nil {
+		return false, err // a reboot came between: the number means nothing now
+	}
+	start, exists, err := procStart(e.PGID)
+	if err != nil {
+		return false, err
+	}
+	return !exists || start == e.LeaderStart, nil
 }

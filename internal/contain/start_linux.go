@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io/fs"
 	"os"
 	"strconv"
+	"sync"
 	"syscall"
 )
 
@@ -39,15 +41,47 @@ func statFields(pid int) ([][]byte, error) {
 	return f, nil
 }
 
-// procStart returns field 22 of /proc/<pid>/stat: start time in clock ticks
-// since boot.
+// Linux start times are boot-scoped: ticks since boot (field 22 of
+// /proc/<pid>/stat) in the low tickBits, a hash of the boot ID above them.
+// At 100 ticks a second, 40 bits last over 300 years of uptime.
+const (
+	tickBits = 40
+	tickMask = 1<<tickBits - 1
+)
+
+// bootTag is 23 bits of an FNV hash of /proc/sys/kernel/random/boot_id,
+// never 0, so a stamped start is never 0 ("unknown").
+var bootTag = sync.OnceValues(func() (int64, error) {
+	b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return 0, fmt.Errorf("contain: boot id: %w", err)
+	}
+	h := fnv.New64a()
+	h.Write(bytes.TrimSpace(b))
+	return int64(h.Sum64()>>41) | 1, nil
+})
+
+// procStart returns the boot-stamped start time of pid.
 func procStart(pid int) (start int64, exists bool, err error) {
 	f, err := statFields(pid)
 	if f == nil || err != nil {
 		return 0, false, err
 	}
-	start, err = strconv.ParseInt(string(f[19]), 10, 64)
-	return start, err == nil, err
+	ticks, err := strconv.ParseInt(string(f[19]), 10, 64)
+	if err != nil {
+		return 0, false, err
+	}
+	tag, err := bootTag()
+	if err != nil {
+		return 0, false, err
+	}
+	return tag<<tickBits | ticks&tickMask, true, nil
+}
+
+// thisBoot reports whether a stamped start belongs to the current boot.
+func thisBoot(start int64) (bool, error) {
+	tag, err := bootTag()
+	return err == nil && start>>tickBits == tag, err
 }
 
 // groupAlive scans /proc for a non-zombie process whose group is pgid.

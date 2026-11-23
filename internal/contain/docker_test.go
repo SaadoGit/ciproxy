@@ -117,21 +117,28 @@ func TestContain_CancelRacingContainerCreate(t *testing.T) {
 func TestSweep_SurvivingContainerRemoved(t *testing.T) {
 	needDocker(t)
 	worker := fmt.Sprintf("w-sweep-%d", time.Now().UnixNano())
-	run := func(w string) {
+	run := func(label string) {
 		t.Helper()
-		t.Cleanup(func() { _ = removeLabeled("docker", nil, LabelWorker+"="+w) })
-		if out, err := exec.Command("docker", "run", "-d", "--label", LabelWorker+"="+w, testImage, "sleep", "60").CombinedOutput(); err != nil {
+		t.Cleanup(func() { _ = removeLabeled("docker", nil, label) })
+		if out, err := exec.Command("docker", "run", "-d", "--label", label, testImage, "sleep", "60").CombinedOutput(); err != nil {
 			t.Fatalf("docker run: %v: %s", err, out)
 		}
 	}
-	run(worker)
-	run(worker + "-other")
+	journaled := LabelAttempt + "=" + worker + "-a1" // a `ciproxy exec` container: no worker label
+	run(LabelWorker + "=" + worker)
+	run(LabelWorker + "=" + worker + "-other")
+	run(journaled)
 
-	if err := Sweep(nil, worker); err != nil {
+	// A malformed label must not widen the filter to every attempt.
+	entries := []Entry{{Lease: "a1", Label: journaled}, {Lease: "bad", Label: LabelAttempt + "="}}
+	if err := Sweep(entries, worker); err != nil {
 		t.Fatalf("Sweep: %v", err)
 	}
 	if ids := labeled(t, LabelWorker+"="+worker); len(ids) != 0 {
 		t.Fatalf("worker container %v survived Sweep", ids)
+	}
+	if ids := labeled(t, journaled); len(ids) != 0 {
+		t.Fatalf("journaled container %v survived Sweep", ids)
 	}
 	if ids := labeled(t, LabelWorker+"="+worker+"-other"); len(ids) != 1 {
 		t.Fatalf("another worker's container was touched: %v", ids)

@@ -176,6 +176,7 @@ func TestContain_TimeoutKillsGrandchild(t *testing.T) {
 }
 
 func TestContain_ImmediateChildSpawnDies(t *testing.T) {
+	delayContainment(t)
 	pidFile := filepath.Join(t.TempDir(), "gc.pid")
 	p := mustStart(t, helperCmd(t, "spawn", "HELPER_FILE="+pidFile, "HELPER_CHILD=sleep", "HELPER_THEN=exit"))
 	ex, err := p.Wait()
