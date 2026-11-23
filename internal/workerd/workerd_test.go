@@ -3,6 +3,8 @@ package workerd
 import (
 	"context"
 	"crypto/rand"
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -230,7 +232,7 @@ func TestWorker_RestartSweepsAndStartsNewSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.start(); err != nil {
+	if err := w.start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -298,6 +300,38 @@ func TestWorker_StaleSessionKillsJobsAndSaysHelloAgain(t *testing.T) {
 	h.assertNoResult(t, 200*time.Millisecond)
 }
 
+// The old session's trees are dead before the hub hears the new hello (§5.2).
+func TestWorker_StaleSessionWaitsForTreesBeforeHello(t *testing.T) {
+	needShell(t)
+	h := newFakeHub(t)
+	h.give(testLease, heartbeat)
+	r := startWorker(t, h.opts(t, t.TempDir()))
+	beat := filepath.Join(r.jobDir(), "beat.txt")
+	eventually(t, "the job to run", func() bool { return fileSize(beat) > 0 && h.lists(testLease, wire.LeaseRunning) })
+	h.set(func() { h.staleOne = true })
+	eventually(t, "a second hello", func() bool {
+		syncs, _, _, _ := h.snapshot()
+		n := 0
+		for _, s := range syncs {
+			if s.req.Session == 0 {
+				n++
+			}
+		}
+		return n == 2
+	})
+	syncs, _, _, _ := h.snapshot()
+	var hello2 time.Time
+	for _, s := range syncs {
+		if s.req.Session == 0 {
+			hello2 = s.at
+		}
+	}
+	// The poll sees a write up to 10ms after it happened; the tree was dead before the hello.
+	if last := stopsGrowing(t, beat, 400*time.Millisecond, 10*time.Second); last.After(hello2.Add(10 * time.Millisecond)) {
+		t.Fatalf("the job still wrote at %s, after the new hello at %s", last, hello2)
+	}
+}
+
 func TestWorker_RunsJobAndPostsLogArtifactResult(t *testing.T) {
 	needShell(t)
 	h := newFakeHub(t)
@@ -357,7 +391,194 @@ func TestWorker_CancelPostsFailedResult(t *testing.T) {
 	eventually(t, "the result of the canceled job", func() bool { return h.resultCount() == 1 })
 	stopsGrowing(t, beat, 400*time.Millisecond, 10*time.Second)
 	_, res, _, done := h.snapshot()
-	if res[0].Outcome != wire.OutcomeFailed || res[0].ExitCode == 0 || !done {
-		t.Fatalf("result %+v, log complete %v", res[0], done)
+	if res[0].Outcome != wire.OutcomeFailed || res[0].ExitCode != exitCanceled || res[0].Artifacts != "" || !done {
+		t.Fatalf("result %+v, log complete %v; want failed, exit %d, artifacts absent (so incomplete at the hub)", res[0], done, exitCanceled)
+	}
+}
+
+// Host sleep stops the monotonic clock but not the wall clock: the window ends
+// when either has run lease_ttl_s since the last successful send.
+func TestWorker_SelfFencesWhenOnlyWallClockAdvances(t *testing.T) {
+	needShell(t)
+	h := newFakeHub(t)
+	h.give(testLease, heartbeat)
+	mono, wall := &testClock{}, &testClock{}
+	opt := h.opts(t, t.TempDir())
+	opt.Now, opt.Wall = mono.Now, wall.Now // the monotonic clock never moves
+	r := startWorker(t, opt)
+	beat := filepath.Join(r.jobDir(), "beat.txt")
+	eventually(t, "the job to run", func() bool { return fileSize(beat) > 0 && h.lists(testLease, wire.LeaseRunning) })
+
+	h.set(func() { h.mode = "block" })
+	wall.Advance(44 * time.Second)
+	before := fileSize(beat)
+	time.Sleep(300 * time.Millisecond)
+	if fileSize(beat) == before {
+		t.Fatal("the job was killed before the wall-clock deadline")
+	}
+	wall.Advance(2 * time.Second)
+	stopsGrowing(t, beat, 400*time.Millisecond, 10*time.Second)
+	h.assertNoResult(t, 200*time.Millisecond)
+}
+
+// A reply that arrives after its own window (sent + lease_ttl_s) starts nothing;
+// the lease is listed once so that the hub stops sending it.
+func TestWorker_ReplyPastItsOwnDeadlineStartsNothing(t *testing.T) {
+	h := newFakeHub(t)
+	w, err := newWorker(h.opts(t, t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := wire.Assignment{LeaseID: "lease-9", Project: testProject, Commit: h.commit, TimeoutS: 60}
+	sent := w.now().Add(-time.Minute) // the sync was sent a minute ago, the TTL is 45s
+	w.accept(wire.SyncResponse{Session: 1, LeaseTTLS: 45, Assign: []wire.Assignment{a}}, sent, sent.Round(0), nil)
+	if len(w.jobs) != 0 {
+		t.Fatal("an assignment of a reply past its own window was started")
+	}
+	req := w.request()
+	if len(req.Leases) != 1 || req.Leases[0].ID != "lease-9" || req.Leases[0].State != wire.LeaseStarting {
+		t.Fatalf("the unstarted lease is not listed once as starting: %+v", req.Leases)
+	}
+	// The hub took the listing and no longer sends it: it is forgotten.
+	w.accept(wire.SyncResponse{Session: 1, LeaseTTLS: 45}, w.now(), w.wall(), req.Leases)
+	if len(w.gone) != 0 || len(w.request().Leases) != 0 {
+		t.Fatalf("an acknowledged lease is still remembered: %v", w.gone)
+	}
+}
+
+// A job that ends before any sync listed it leaves its lease unacknowledged, and
+// the hub re-sends an assignment until a sync lists it: the worker lists it once
+// and then forgets it (§5.2).
+func TestWorker_UnstartedLeaseIsListedOnceThenForgotten(t *testing.T) {
+	h := newFakeHub(t)
+	h.set(func() { h.bundleStatus = http.StatusNotFound }) // the bundle is refused: the job cannot start
+	h.give(testLease, "echo never")
+	startWorker(t, h.opts(t, t.TempDir()))
+	eventually(t, "the lease to be listed", func() bool { n, _ := h.listings(testLease); return n >= 1 })
+	time.Sleep(300 * time.Millisecond)
+	listed, _ := h.listings(testLease)
+	h.mu.Lock()
+	sentAt := h.sentCount[testLease]
+	h.mu.Unlock()
+	syncsThen, _, log, done := h.snapshot()
+	time.Sleep(300 * time.Millisecond)
+	syncsNow, res, _, _ := h.snapshot()
+	listedNow, _ := h.listings(testLease)
+	h.mu.Lock()
+	sentNow, pending := h.sentCount[testLease], len(h.assign)
+	h.mu.Unlock()
+	if listedNow != listed || sentNow != sentAt || pending != 0 {
+		t.Fatalf("the lease keeps coming back: listed %d→%d times, sent %d→%d times, %d still unacknowledged", listed, listedNow, sentAt, sentNow, pending)
+	}
+	if listed > 2 || sentAt > 3 {
+		t.Fatalf("listed %d times, sent %d times", listed, sentAt)
+	}
+	if len(syncsNow) <= len(syncsThen) { // the sync loop goes on
+		t.Fatal("no syncs while idle")
+	}
+	if len(res) != 0 || !done || !strings.Contains(log, "could not be run") {
+		t.Fatalf("results %v, log complete %v, log %q: want the reason in a closed log and no result", res, done, log)
+	}
+}
+
+func TestWorker_ShutdownPostsNoResultAndFlushesTheLog(t *testing.T) {
+	needShell(t)
+	h := newFakeHub(t)
+	h.give(testLease, scriptFor("echo job-started; while true; do sleep 0.1; done",
+		"Write-Output job-started; while ($true) { Start-Sleep -Milliseconds 100 }"))
+	r := startWorker(t, h.opts(t, t.TempDir()))
+	eventually(t, "the job's first output at the hub", func() bool { _, _, log, _ := h.snapshot(); return strings.Contains(log, "job-started") })
+	r.stop() // returns once the job's tree is gone and the worker has posted what it can
+	_, res, log, done := h.snapshot()
+	if len(res) != 0 || done || !strings.Contains(log, "job-started") {
+		t.Fatalf("results %v, log complete %v, log %q: want the log so far, not closed, and no result", res, done, log)
+	}
+}
+
+func TestWorker_SweepFailsClosed(t *testing.T) {
+	h := newFakeHub(t)
+	dir := t.TempDir()
+	jr := &journal{path: filepath.Join(dir, "leases.json")}
+	entry := contain.Entry{Lease: "old-lease", PGID: 4242, LeaderStart: 1}
+	if err := jr.upsert(entry); err != nil {
+		t.Fatal(err)
+	}
+	orig := sweep
+	t.Cleanup(func() { sweep = orig })
+
+	// A sweep that fails twice and then works is retried, and only then is the journal cleared.
+	calls := 0
+	sweep = func(es []contain.Entry, id string) error {
+		calls++
+		if len(es) != 1 || id != "mac-1" {
+			t.Errorf("sweep(%v, %q)", es, id)
+		}
+		if calls < 3 {
+			return errors.New("docker unreachable")
+		}
+		return nil
+	}
+	w, err := newWorker(h.opts(t, dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.start(context.Background()); err != nil || calls != 3 {
+		t.Fatalf("start = %v after %d sweeps, want success on the third", err, calls)
+	}
+	if e, _ := jr.load(); len(e) != 0 {
+		t.Fatalf("journal after a successful sweep: %v", e)
+	}
+
+	// A sweep that never works: start fails, the journal still lists the entry, the hub heard nothing.
+	if err := jr.upsert(entry); err != nil {
+		t.Fatal(err)
+	}
+	calls = 0
+	sweep = func([]contain.Entry, string) error { calls++; return errors.New("docker unreachable") }
+	w, err = newWorker(h.opts(t, dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.start(context.Background()); err == nil || calls != sweepTries {
+		t.Fatalf("start = %v after %d sweeps, want an error after %d", err, calls, sweepTries)
+	}
+	if e, _ := jr.load(); len(e) != 1 || e[0] != entry {
+		t.Fatalf("the journal of a failed sweep was changed: %v", e)
+	}
+	if syncs, _, _, _ := h.snapshot(); len(syncs) != 0 {
+		t.Fatal("the worker spoke to the hub before its sweep succeeded")
+	}
+}
+
+// waitJobs is what keeps a new hello behind the old session's trees: it returns
+// only once the job table is empty (a job leaves it after execjob.Run returned),
+// or after staleWait.
+func TestWorker_WaitJobsBlocksUntilTheTableIsEmpty(t *testing.T) {
+	h := newFakeHub(t)
+	w, err := newWorker(h.opts(t, t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.jobs["lease-1"] = &job{}
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		w.mu.Lock()
+		delete(w.jobs, "lease-1")
+		w.mu.Unlock()
+	}()
+	start := time.Now()
+	w.waitJobs(context.Background())
+	if d := time.Since(start); d < 190*time.Millisecond || d > 2*time.Second {
+		t.Fatalf("waitJobs returned after %s, want about 200ms (when the job left the table)", d)
+	}
+
+	old := staleWait
+	staleWait = 100 * time.Millisecond
+	t.Cleanup(func() { staleWait = old })
+	w.jobs["lease-2"] = &job{} // never leaves: the wait is bounded
+	start = time.Now()
+	w.waitJobs(context.Background())
+	if d := time.Since(start); d < 90*time.Millisecond || d > 2*time.Second {
+		t.Fatalf("a stuck job held waitJobs for %s, want about %s", d, staleWait)
 	}
 }

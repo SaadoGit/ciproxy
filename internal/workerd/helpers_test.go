@@ -31,7 +31,7 @@ const (
 func init() {
 	// Tests run many short loops: shrink the pacing (they never run in parallel).
 	logEvery, retryFirst, retryMax, minSyncGap = 30*time.Millisecond, 10*time.Millisecond, 40*time.Millisecond, 5*time.Millisecond
-	busyPause, fencePoll, shutdownGrace = 50*time.Millisecond, 20*time.Millisecond, 20*time.Second
+	fencePoll, shutdownGrace, staleWait = 20*time.Millisecond, 20*time.Second, 10*time.Second
 	dockerAvailable = func() bool { return false }
 }
 
@@ -129,6 +129,10 @@ type fakeHub struct {
 	session  int64
 	staleOne bool // answer the next non-hello sync with 409
 	release  chan struct{}
+	// bundleStatus, when set, is what the bundle route answers (a refusal).
+	bundleStatus int
+	// sentCount is how many replies carried each lease as an assignment.
+	sentCount map[string]int
 
 	logBuf   []byte
 	logDone  bool
@@ -146,7 +150,7 @@ type syncSeen struct {
 
 func newFakeHub(t *testing.T) *fakeHub {
 	t.Helper()
-	h := &fakeHub{t: t, ttl: 45, arts: map[string][]byte{}, release: make(chan struct{})}
+	h := &fakeHub{t: t, ttl: 45, arts: map[string][]byte{}, release: make(chan struct{}), sentCount: map[string]int{}}
 	h.commit, h.bundle = testBundle(t)
 	h.srv = httptest.NewServer(http.HandlerFunc(h.serve))
 	t.Cleanup(h.srv.Close)
@@ -189,7 +193,12 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		h.bundles++
 		h.haves = append(h.haves, r.URL.Query()["have"])
+		refuse := h.bundleStatus
 		h.mu.Unlock()
+		if refuse != 0 {
+			writeJSON(w, refuse, wire.ErrorBody{Code: wire.CodeNotFound})
+			return
+		}
 		_, _ = w.Write(h.bundle)
 	case len(parts) >= 2 && parts[1] == "logs":
 		h.logs(w, r)
@@ -255,6 +264,9 @@ func (h *fakeHub) sync(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.assign = keep
+	for _, a := range keep {
+		h.sentCount[a.LeaseID]++
+	}
 	resp := wire.SyncResponse{Session: h.session, LeaseTTLS: ttl, Assign: append([]wire.Assignment{}, keep...),
 		Cancel: append([]string{}, h.cancel...), Unknown: append([]string{}, h.unknown...)}
 	h.mu.Unlock()
@@ -409,4 +421,20 @@ func stopsGrowing(t *testing.T, p string, quiet, limit time.Duration) time.Time 
 	}
 	t.Fatalf("%s kept growing: the job's tree was not killed", p)
 	return last
+}
+
+// listings is how many syncs listed the lease, and how many of them as running.
+func (h *fakeHub) listings(lease string) (all, running int) {
+	syncs, _, _, _ := h.snapshot()
+	for _, s := range syncs {
+		for _, l := range s.req.Leases {
+			if l.ID == lease {
+				all++
+				if l.State == wire.LeaseRunning {
+					running++
+				}
+			}
+		}
+	}
+	return all, running
 }

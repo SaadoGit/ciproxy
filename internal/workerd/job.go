@@ -44,9 +44,11 @@ type job struct {
 	stopRun context.CancelCauseFunc
 	netCtx  context.Context
 	stopNet context.CancelFunc
+	fenced  chan struct{} // closed by fence: execjob.Spec.Fence, so a graceful stop is cut short
 
 	running atomic.Bool  // the first process exists: reported as `running`
-	dead    atomic.Bool  // fenced: nothing of this job is posted or listed any more
+	acked   atomic.Bool  // a sync that listed the lease got a successful reply: the hub stops re-sending it
+	dead    atomic.Bool  // fenced: nothing of this job is posted any more
 	pos     atomic.Int64 // raw log offset the hub acknowledged
 }
 
@@ -58,11 +60,12 @@ func (j *job) fence() {
 	}
 	j.stopRun(execjob.ErrFenced)
 	j.stopNet()
+	close(j.fenced)
 }
 
 // launch starts the goroutine of a lease. The caller holds w.mu.
 func (w *worker) launch(a wire.Assignment) {
-	j := &job{a: a, session: w.session, started: time.Now()}
+	j := &job{a: a, session: w.session, started: time.Now(), fenced: make(chan struct{})}
 	j.runCtx, j.stopRun = context.WithCancelCause(context.Background())
 	j.netCtx, j.stopNet = context.WithCancel(context.Background())
 	w.jobs[a.LeaseID] = j
@@ -113,8 +116,10 @@ func (w *worker) runJob(j *job) {
 }
 
 // finish releases what the lease held. execjob.Run has returned (or never
-// started), so no process of the lease is left: its journal entry goes, and
-// the lease is never started again by this session.
+// started), so no process of the lease is left: its journal entry goes. A lease
+// the hub has not acknowledged yet is remembered as `gone`, to be listed once:
+// the hub re-sends an assignment until a sync lists it, and the worker never
+// runs a lease twice in a session.
 func (w *worker) finish(j *job, spoolPath, outDir string) {
 	id := j.a.LeaseID
 	if err := w.jr.remove(id); err != nil {
@@ -127,7 +132,9 @@ func (w *worker) finish(j *job, spoolPath, outDir string) {
 	j.stopRun(nil)
 	w.mu.Lock()
 	delete(w.jobs, id)
-	w.abandoned[id] = true
+	if !j.acked.Load() {
+		w.gone[id] = true
+	}
 	w.mu.Unlock()
 }
 
@@ -154,7 +161,7 @@ func (w *worker) execute(j *job, log io.Writer, outDir string) (execjob.Result, 
 	}
 	return execjob.Run(j.runCtx, execjob.Spec{Job: a.Job, Project: a.Project, Attempt: a.LeaseID, ExpectedSHA: a.Commit,
 		Dir: ws.Dir(), OutDir: outDir, Secrets: a.Secrets, Timeout: time.Duration(a.TimeoutS) * time.Second,
-		Log: log, WorkerID: w.opt.ID, CacheMounts: mounts,
+		Log: log, WorkerID: w.opt.ID, CacheMounts: mounts, Fence: j.fenced,
 		Journal: func(e contain.Entry) error {
 			if e.PGID != 0 {
 				j.running.Store(true)

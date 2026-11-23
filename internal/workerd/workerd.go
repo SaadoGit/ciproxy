@@ -12,6 +12,18 @@
 // successful sync: a 503, any other non-2xx answer, an answer that does not
 // decode and a transport error all leave the deadline where it was (C1-7).
 //
+// The deadline is measured twice, on the monotonic clock and on the wall
+// clock, and the window ends when EITHER has run lease_ttl_s since the send.
+// The monotonic clock stops while the host sleeps or a VM is paused (darwin
+// mach_absolute_time, Linux CLOCK_MONOTONIC) while the hub's lease timers go
+// on; the wall clock does not stop. A wall clock stepped forward only fences
+// early, which is safe; one stepped back is covered by the monotonic reading.
+//
+// An assignment the worker does not run (a job that ends, fails or is fenced
+// before a sync listed it; no free slot; a reply past its own window) is
+// listed once, as starting, so the hub acknowledges it and stops re-sending
+// it, and is then forgotten: the hub expires it 60s later into `lost`.
+//
 // Concurrency: the sync loop (the caller of Run), the deadline watcher, and
 // per running lease one job goroutine plus one log poster. Slots are counted
 // on the hub; the worker only refuses what exceeds its own slots.
@@ -62,9 +74,12 @@ type Options struct {
 
 	// HTTP replaces the default client (tests). It must not follow redirects.
 	HTTP *http.Client
-	// Now is the clock of the self-fence and of boot IDs; nil = time.Now. It
-	// must keep time.Now's monotonic reading.
+	// Now is the monotonic clock of the self-fence and the clock of boot IDs;
+	// nil = time.Now. It must keep time.Now's monotonic reading.
 	Now func() time.Time
+	// Wall is the wall clock of the self-fence; nil = Now. It is separate so
+	// that a test can advance it alone, as a host sleep does.
+	Wall func() time.Time
 	// Load samples the machine; nil = sysload.Read.
 	Load func(workDir string) (sysload.Sample, error)
 	// Logf receives the worker's own messages (never job output); nil discards.
@@ -77,12 +92,15 @@ var (
 	retryFirst    = 250 * time.Millisecond // backoff of failed calls: first wait, doubling,
 	retryMax      = 5 * time.Second        // up to this
 	minSyncGap    = 100 * time.Millisecond // a hub that answers at once is not hammered
-	busyPause     = time.Second            // wait when an assignment found no free slot
+	staleWait     = 15 * time.Second       // how long a 409 waits for the old session's jobs to end
 	fencePoll     = 200 * time.Millisecond // the deadline watcher re-reads the clock at least this often
 	shutdownGrace = 30 * time.Second       // how long a stopping worker lets jobs end and post
 	dockerEvery   = time.Minute            // how long a docker probe holds
 
+	sweepTries = 6 // attempts of the startup sweep (about 8s of backoff in all)
+
 	dockerAvailable = contain.DockerAvailable
+	sweep           = contain.Sweep
 )
 
 const (
@@ -108,6 +126,7 @@ type worker struct {
 	ws      *workspace.Store
 	jr      *journal
 	now     func() time.Time
+	wall    func() time.Time // stripped of its monotonic reading
 	logf    func(string, ...any)
 	workDir string
 	logs    string // work/logs: the spool, one file per lease
@@ -123,9 +142,10 @@ type worker struct {
 	mu        sync.Mutex // guards what follows
 	session   int64
 	boot      string
-	deadline  time.Time // zero: no successful sync to measure from
+	deadline  time.Time // monotonic reading; zero: no successful sync to measure from
+	wallLimit time.Time // the same deadline on the wall clock
 	jobs      map[string]*job
-	abandoned map[string]bool // leases this session will not (re)start
+	gone      map[string]bool // leases this session will not run; true = not yet listed to the hub
 	wg        sync.WaitGroup  // job goroutines
 }
 
@@ -137,7 +157,7 @@ func Run(ctx context.Context, opt Options) error {
 	if err != nil {
 		return err
 	}
-	if err := w.start(); err != nil {
+	if err := w.start(ctx); err != nil {
 		return err
 	}
 	w.serve(ctx)
@@ -161,7 +181,7 @@ func newWorker(opt Options) (*worker, error) {
 	}
 	w := &worker{opt: opt, base: base, hc: opt.HTTP, now: opt.Now, logf: opt.Logf, workDir: root,
 		logs: filepath.Join(root, "logs"), out: filepath.Join(root, "out"), tmp: filepath.Join(root, "tmp"),
-		jobs: map[string]*job{}, abandoned: map[string]bool{}, load: wire.WorkerLoad{Accepting: true}}
+		jobs: map[string]*job{}, gone: map[string]bool{}, load: wire.WorkerLoad{Accepting: true}}
 	w.opt.Tags = append([]string{}, opt.Tags...)
 	if w.opt.Version == "" {
 		w.opt.Version = "dev"
@@ -174,6 +194,11 @@ func newWorker(opt Options) (*worker, error) {
 	}
 	if w.logf == nil {
 		w.logf = func(string, ...any) {}
+	}
+	if opt.Wall == nil {
+		w.wall = func() time.Time { return w.now().Round(0) }
+	} else {
+		w.wall = func() time.Time { return opt.Wall().Round(0) }
 	}
 	if w.hc == nil {
 		if w.hc, err = defaultClient(opt.CA); err != nil {
@@ -209,7 +234,13 @@ func defaultClient(ca string) (*http.Client, error) {
 // start is everything that precedes the first sync (§5.2 "Worker restart"):
 // sweep what the journal of the previous process recorded, drop the leftovers
 // of its jobs, and choose a fresh boot ID. Jobs are not resumed.
-func (w *worker) start() error {
+//
+// The sweep fails closed (§6.4): a sweep that reports an error is retried with
+// backoff, sweepTries times, with the journal untouched; if it never succeeds
+// start returns the error (the daemon exits non-zero) and the journal still
+// lists everything, so the next start tries again. Nothing is said to the hub
+// before the sweep has succeeded.
+func (w *worker) start(ctx context.Context) error {
 	for _, d := range []string{w.logs, w.out, w.tmp} {
 		if err := os.RemoveAll(d); err != nil {
 			return err
@@ -222,8 +253,19 @@ func (w *worker) start() error {
 	if err != nil {
 		return err
 	}
-	if err := contain.Sweep(entries, w.opt.ID); err != nil {
-		w.logf("sweep of the previous run: %v", err)
+	var swept error
+	for n := 1; n <= sweepTries; n++ {
+		if swept = sweep(entries, w.opt.ID); swept == nil {
+			break
+		}
+		w.logf("sweep of the previous run failed (try %d of %d): %v", n, sweepTries, swept)
+		if n < sweepTries && !sleep(ctx, backoff(n)) {
+			return ctx.Err()
+		}
+	}
+	if swept != nil {
+		return fmt.Errorf("workerd: the sweep of the previous run kept failing, so stray jobs may be running; "+
+			"the journal %s is kept: %w", w.jr.path, swept)
 	}
 	if err := w.jr.reset(); err != nil {
 		return err
@@ -294,9 +336,6 @@ func (w *worker) syncLoop(ctx context.Context) {
 			if gap := minSyncGap - time.Since(began); gap > 0 {
 				sleep(ctx, gap)
 			}
-		case syncBusy:
-			failures, stale = 0, 0
-			sleep(ctx, busyPause)
 		case syncStale:
 			stale++
 			if stale > 1 { // a hello answered 409 again: do not spin
@@ -318,7 +357,6 @@ type syncResult int
 
 const (
 	syncOK     syncResult = iota
-	syncBusy              // ok, but an assignment found no free slot
 	syncFailed            // not a successful sync: the deadline did not move
 	syncStale             // 409: the session is not current
 )
@@ -330,7 +368,7 @@ func (w *worker) syncOnce(ctx context.Context) syncResult {
 		w.why = err.Error()
 		return syncFailed
 	}
-	sent := w.now() // the deadline counts from the send, before the hub can have received it
+	sent, sentWall := w.now(), w.wall() // the deadline counts from the send, before the hub can have received it
 	status, data, err := w.do(ctx, "POST", []string{"v1", "worker", "sync"}, nil, 0, bytes.NewReader(body),
 		"application/json", wire.SyncHold+syncSlack)
 	if ctx.Err() != nil {
@@ -339,6 +377,10 @@ func (w *worker) syncOnce(ctx context.Context) syncResult {
 	if err == nil && status == http.StatusConflict {
 		w.logf("the hub says session %d is not current: stopping every job, new boot", req.Session)
 		w.fenceAll()
+		w.waitJobs(ctx) // their trees must be gone before the hub is told this is a new boot
+		w.mu.Lock()
+		w.gone = map[string]bool{} // leases of the dead session: the hello makes the hub forget them
+		w.mu.Unlock()
 		if err := w.newBoot(); err != nil {
 			w.logf("boot id: %v", err)
 			return syncFailed
@@ -358,14 +400,28 @@ func (w *worker) syncOnce(ctx context.Context) syncResult {
 		w.why = "the answer is not a sync reply"
 		return syncFailed
 	}
-	if w.accept(resp, sent) {
-		return syncBusy
-	}
+	w.accept(resp, sent, sentWall, req.Leases)
 	return syncOK
 }
 
+// waitJobs waits, at most staleWait, until every job has ended: a job leaves
+// the table only after its execjob.Run has returned, so its tree is gone.
+func (w *worker) waitJobs(ctx context.Context) {
+	end := time.Now().Add(staleWait)
+	for time.Now().Before(end) {
+		w.mu.Lock()
+		n := len(w.jobs)
+		w.mu.Unlock()
+		if n == 0 || !sleep(ctx, 10*time.Millisecond) {
+			return
+		}
+	}
+	w.logf("jobs of the old session are still ending after %s", staleWait)
+}
+
 // request builds the sync body: the caps of the host, the load with its
-// hysteresis, and every lease this session still holds.
+// hysteresis, and every lease this session still holds, plus once every lease
+// it dropped before the hub had acknowledged it (see the package comment).
 func (w *worker) request() wire.SyncRequest {
 	osName, arch := execjob.HostPlatform()
 	now := w.now()
@@ -379,14 +435,19 @@ func (w *worker) request() wire.SyncRequest {
 	req.Session, req.BootID = w.session, w.boot
 	if w.session != 0 { // a hello lists nothing: every job of an earlier session is gone
 		for id, j := range w.jobs {
-			if j.dead.Load() {
-				continue
+			if j.dead.Load() && j.acked.Load() {
+				continue // discarded after the hub acknowledged it: it expires
 			}
 			st := wire.LeaseStarting
-			if j.running.Load() {
+			if j.running.Load() && !j.dead.Load() {
 				st = wire.LeaseRunning
 			}
 			req.Leases = append(req.Leases, wire.LeaseReport{ID: id, State: st, RawLogOffset: j.pos.Load()})
+		}
+		for id, unlisted := range w.gone {
+			if unlisted {
+				req.Leases = append(req.Leases, wire.LeaseReport{ID: id, State: wire.LeaseStarting})
+			}
 		}
 		slices.SortFunc(req.Leases, func(a, b wire.LeaseReport) int { return strings.Compare(a.ID, b.ID) })
 	}
@@ -415,15 +476,32 @@ func (w *worker) sample() wire.WorkerLoad {
 	return w.load
 }
 
-// accept applies a successful reply: it moves the deadline, kills the unknown
-// leases, cancels the canceled ones and starts the assignments. It reports
-// whether an assignment had to be left for later (no free slot).
-func (w *worker) accept(resp wire.SyncResponse, sent time.Time) (busy bool) {
+// accept applies a successful reply to a sync that listed `listed`: it moves
+// the deadline, takes the acknowledgements, kills the unknown leases, cancels
+// the canceled ones and starts the assignments.
+func (w *worker) accept(resp wire.SyncResponse, sent, sentWall time.Time, listed []wire.LeaseReport) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.session = resp.Session
-	if d := sent.Add(time.Duration(resp.LeaseTTLS) * time.Second); d.After(w.deadline) {
+	ttl := time.Duration(resp.LeaseTTLS) * time.Second
+	if d := sent.Add(ttl); d.After(w.deadline) {
 		w.deadline = d
+	}
+	if d := sentWall.Add(ttl); d.After(w.wallLimit) {
+		w.wallLimit = d
+	}
+	assigned := map[string]bool{}
+	for _, a := range resp.Assign {
+		assigned[a.LeaseID] = true
+	}
+	for _, l := range listed {
+		if assigned[l.ID] { // the hub still sends it: it did not take the listing
+			continue
+		}
+		if j := w.jobs[l.ID]; j != nil {
+			j.acked.Store(true)
+		}
+		delete(w.gone, l.ID) // acknowledged: the hub sends it no more
 	}
 	for _, id := range resp.Unknown {
 		if j := w.jobs[id]; j != nil {
@@ -437,20 +515,33 @@ func (w *worker) accept(resp wire.SyncResponse, sent time.Time) (busy bool) {
 		}
 	}
 	for _, a := range resp.Assign {
+		id := a.LeaseID
+		_, dropped := w.gone[id]
 		switch {
-		case w.jobs[a.LeaseID] != nil || w.abandoned[a.LeaseID]:
-			// Listed already, or given up: the hub repeats an assignment until a sync lists it.
-		case !leaseRe.MatchString(a.LeaseID):
-			w.logf("assignment with an unusable lease ID ignored")
-		case !w.deadline.After(w.now()):
-			// The reply outlived its own window: the lease cannot be held.
+		case w.jobs[id] != nil:
+			// Ours: the next sync lists it.
+		case dropped:
+			w.gone[id] = true // dropped earlier and sent again: list it again
+		case !leaseRe.MatchString(id):
+			w.logf("assignment with an unusable lease ID: it will not run")
+			w.gone[id] = true
+		case w.left() <= 0:
+			w.logf("lease %s: the reply outlived its own lease window, it will not run", id)
+			w.gone[id] = true
 		case len(w.jobs) >= w.opt.Slots:
-			busy = true
+			w.logf("lease %s: no free slot, it will not run", id)
+			w.gone[id] = true
 		default:
 			w.launch(a)
 		}
 	}
-	return busy
+}
+
+// left is how much of the lease window remains: the smaller of the monotonic
+// and the wall-clock reading (see the package comment). The caller holds mu
+// and a deadline is set.
+func (w *worker) left() time.Duration {
+	return min(w.deadline.Sub(w.now()), w.wallLimit.Sub(w.wall()))
 }
 
 // watch is the self-fence (I6): at the deadline every job is stopped at once.
@@ -460,9 +551,9 @@ func (w *worker) watch(ctx context.Context) {
 		wait := fencePoll
 		w.mu.Lock()
 		if !w.deadline.IsZero() {
-			if d := w.deadline.Sub(w.now()); d <= 0 {
+			if d := w.left(); d <= 0 {
 				w.logf("lease window over: no successful sync for the lease TTL, killing every job")
-				w.deadline = time.Time{}
+				w.deadline, w.wallLimit = time.Time{}, time.Time{}
 				w.fenceJobs()
 				wait = 0
 			} else if d < wait {
@@ -488,8 +579,7 @@ func (w *worker) watch(ctx context.Context) {
 func (w *worker) fenceAll() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.deadline = time.Time{}
-	w.abandoned = map[string]bool{}
+	w.deadline, w.wallLimit = time.Time{}, time.Time{}
 	w.fenceJobs()
 }
 
