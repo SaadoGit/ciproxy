@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"strings"
 )
 
@@ -24,6 +25,34 @@ type ExtractStats struct {
 // Backslashes in entry names are read as separators. Directory entries count
 // against the file cap separately from files.
 func (s *Store) ExtractZip(attempt string, zr *zip.Reader) (ExtractStats, error) {
+	if err := checkID(attempt); err != nil {
+		return ExtractStats{}, err
+	}
+	root, err := s.attemptRoot(attempt, true)
+	if err != nil {
+		return ExtractStats{}, err
+	}
+	defer root.Close()
+	return extractInto(root, zr, s.maxFiles, s.maxBytes)
+}
+
+// ExtractZipDir is ExtractZip into an arbitrary directory (created if missing),
+// for an adapter's FetchArtifacts, which receives the attempt's directory as a
+// path (DESIGN §3, §5.6). The same rules apply, with the caps given: maxFiles
+// entries and maxBytes expanded bytes in the directory's total.
+func ExtractZipDir(dir string, zr *zip.Reader, maxFiles int, maxBytes int64) (ExtractStats, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return ExtractStats{}, err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return ExtractStats{}, err
+	}
+	defer root.Close()
+	return extractInto(root, zr, maxFiles, maxBytes)
+}
+
+func extractInto(root *os.Root, zr *zip.Reader, maxFiles int, maxBytes int64) (ExtractStats, error) {
 	type entry struct {
 		rel string
 		f   *zip.File
@@ -51,19 +80,14 @@ func (s *Store) ExtractZip(attempt string, zr *zip.Reader) (ExtractStats, error)
 		entries = append(entries, entry{rel, f, dir})
 	}
 
-	root, err := s.attemptRoot(attempt, true)
-	if err != nil {
-		return ExtractStats{}, err
-	}
-	defer root.Close()
 	haveFiles, haveBytes, err := usage(root)
 	if err != nil {
 		return ExtractStats{}, err
 	}
-	if haveFiles+files > s.maxFiles || dirs > s.maxFiles {
+	if haveFiles+files > maxFiles || dirs > maxFiles {
 		return ExtractStats{}, ErrTooMany
 	}
-	budget := s.maxBytes - haveBytes
+	budget := maxBytes - haveBytes
 	if declared > uint64(max(budget, 0)) {
 		return ExtractStats{}, ErrTooLarge
 	}

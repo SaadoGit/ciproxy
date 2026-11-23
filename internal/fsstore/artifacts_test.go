@@ -338,3 +338,28 @@ func TestArtifacts_RemoveOneFileConfined(t *testing.T) {
 		t.Fatalf("the link's target was touched: %v", err)
 	}
 }
+
+// The directory variant, used by hosted adapters, applies the same rules.
+func TestExtractZipDir_SameRules(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "artifacts")
+	st, err := ExtractZipDir(dir, buildZip(t, zent{name: "out/report.txt", body: "ok"}, zent{name: "ciproxy-result.json", body: "{}"}), 10, 1<<20)
+	if err != nil || st.Files != 2 {
+		t.Fatalf("good zip: %+v, %v", st, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "out", "report.txt")); err != nil || string(b) != "ok" {
+		t.Fatalf("extracted file: %q, %v", b, err)
+	}
+	for name, zr := range map[string]*zip.Reader{
+		"zip slip":  buildZip(t, zent{name: "../escape.txt", body: "x"}),
+		"absolute":  buildZip(t, zent{name: "/abs.txt", body: "x"}),
+		"symlink":   buildZip(t, zent{name: "link", body: "/etc/passwd", mode: os.ModeSymlink | 0o777}),
+		"too large": buildZip(t, zent{name: "big.bin", body: strings.Repeat("a", 2048)}),
+	} {
+		if _, err := ExtractZipDir(dir, zr, 10, 1024); err == nil {
+			t.Errorf("%s: extraction succeeded", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "escape.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("zip slip wrote outside the directory: %v", err)
+	}
+}
