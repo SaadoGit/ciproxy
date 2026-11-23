@@ -1,0 +1,6 @@
+{
+  "builds": [
+    {"_id": "5fabc6e1d3a3b1d7a3e1f002", "appId": "5fabc6e1d3a3b1d7a3e1f001", "workflowId": "ciproxy-fast", "branch": "main", "status": "building", "createdAt": "2026-01-01T10:00:03.000Z"},
+    {"_id": "5fabc6e1d3a3b1d7a3e1f000", "appId": "5fabc6e1d3a3b1d7a3e1f001", "workflowId": "ciproxy-fast", "branch": "main", "status": "finished", "createdAt": "2026-01-01T08:00:00.000Z"}
+  ]
+}

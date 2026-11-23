@@ -1,0 +1,14 @@
+{
+  "data": [
+    {
+      "type": "ciArtifacts",
+      "id": "88888888-aaaa-bbbb-cccc-000000000008",
+      "attributes": {
+        "fileType": "ARCHIVE",
+        "fileName": "ciproxy-out.zip",
+        "fileSize": 2048,
+        "downloadUrl": "https://ci.example.com/blob/xcode/ciproxy-out.zip?sig=EXAMPLESIG&exp=1767265200"
+      }
+    }
+  ]
+}

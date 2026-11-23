@@ -1,0 +1,11 @@
+{
+  "status": 403,
+  "headers": {
+    "retry-after": "60",
+    "x-ratelimit-remaining": "4210"
+  },
+  "body": {
+    "message": "You have exceeded a secondary rate limit. Please wait a few minutes before you try again.",
+    "documentation_url": "https://docs.github.com/rest/overview/resources-in-the-rest-api#secondary-rate-limits"
+  }
+}

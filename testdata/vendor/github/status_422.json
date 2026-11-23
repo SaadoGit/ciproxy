@@ -1,0 +1,8 @@
+{
+  "status": 422,
+  "headers": {},
+  "body": {
+    "message": "No commit found for SHA: 0123456789abcdef0123456789abcdef01234567",
+    "documentation_url": "https://docs.github.com/rest/commits/statuses#create-a-commit-status"
+  }
+}

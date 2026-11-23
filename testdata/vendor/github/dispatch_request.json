@@ -1,0 +1,11 @@
+{
+  "ref": "main",
+  "inputs": {
+    "attempt": "01hzx3k9m2n4p5q6r7s8t9v0w1",
+    "job": "fast",
+    "sha": "0123456789abcdef0123456789abcdef01234567",
+    "runs_on": "ubuntu-latest",
+    "timeout_min": "30"
+  },
+  "return_run_details": true
+}

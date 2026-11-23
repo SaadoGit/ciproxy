@@ -1,0 +1,27 @@
+{
+  "application": {
+    "_id": "5fabc6e1d3a3b1d7a3e1f001",
+    "appName": "example-app"
+  },
+  "build": {
+    "_id": "5fabc6e1d3a3b1d7a3e1f002",
+    "appId": "5fabc6e1d3a3b1d7a3e1f001",
+    "workflowId": "ciproxy-fast",
+    "branch": "main",
+    "status": "finished",
+    "createdAt": "2026-01-01T10:00:03.000Z",
+    "startedAt": "2026-01-01T10:00:40.000Z",
+    "finishedAt": "2026-01-01T10:06:10.000Z",
+    "commit": {
+      "hash": "0123456789abcdef0123456789abcdef01234567",
+      "commitMessage": "example commit"
+    },
+    "buildActions": [
+      {"name": "Install ciproxy", "status": "success", "logUrl": "https://ci.example.com/blob/codemagic/log-1.txt?sig=EXAMPLESIG"},
+      {"name": "Run ciproxy", "status": "success", "logUrl": "https://ci.example.com/blob/codemagic/log-2.txt?sig=EXAMPLESIG"}
+    ],
+    "artefacts": [
+      {"name": "ciproxy-out.zip", "type": "zip", "size": 2048, "url": "https://ci.example.com/blob/codemagic/ciproxy-out.zip?sig=EXAMPLESIG"}
+    ]
+  }
+}

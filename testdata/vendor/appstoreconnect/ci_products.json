@@ -1,0 +1,5 @@
+{
+  "data": [
+    {"type": "ciProducts", "id": "55555555-aaaa-bbbb-cccc-000000000005", "attributes": {"name": "Example App", "productType": "APP"}}
+  ]
+}

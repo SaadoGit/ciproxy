@@ -1,0 +1,12 @@
+{
+  "appId": "5fabc6e1d3a3b1d7a3e1f001",
+  "workflowId": "ciproxy-fast",
+  "branch": "main",
+  "environment": {
+    "variables": {
+      "CIPROXY_ATTEMPT": "01hzx3k9m2n4p5q6r7s8t9v0w1",
+      "CIPROXY_JOB": "fast",
+      "CIPROXY_SHA": "0123456789abcdef0123456789abcdef01234567"
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "total_count": 1,
+  "jobs": [
+    {
+      "id": 77001,
+      "run_id": 9001,
+      "name": "ciproxy",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-01-01T10:00:25Z",
+      "completed_at": "2026-01-01T10:04:38Z",
+      "labels": ["macos-latest"],
+      "html_url": "https://github.com/example-org/example-app/actions/runs/9001/job/77001"
+    }
+  ]
+}

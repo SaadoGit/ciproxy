@@ -1,0 +1,10 @@
+{
+  "data": {
+    "type": "ciBuildRuns",
+    "attributes": {"clean": false},
+    "relationships": {
+      "workflow": {"data": {"type": "ciWorkflows", "id": "11111111-aaaa-bbbb-cccc-000000000001"}},
+      "sourceBranchOrTag": {"data": {"type": "scmGitReferences", "id": "22222222-aaaa-bbbb-cccc-000000000002"}}
+    }
+  }
+}
