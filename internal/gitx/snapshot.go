@@ -35,7 +35,9 @@ func Snapshot(ctx context.Context, repoDir string) (string, error) {
 	}
 	date := when + " +0000"
 
-	idx := runner{dir: repoDir, env: []string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index")}}
+	// The user's config applies: `add -A` must see their excludes and line-ending
+	// rules exactly as `git status` does.
+	idx := runner{dir: repoDir, env: []string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index")}, userConfig: true}
 	if _, err := idx.git(ctx, "read-tree", head); err != nil {
 		return "", err
 	}

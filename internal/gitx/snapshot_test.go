@@ -132,3 +132,35 @@ func TestSnapshot_SameTreeSameSHA(t *testing.T) {
 		t.Fatalf("staging identical content changed the snapshot: %s vs %s", s4, s1)
 	}
 }
+
+// The user's working tree is read with the user's global git config: a file
+// their global excludesFile ignores is neither dirty nor in the snapshot, just
+// as `git status` shows it.
+func TestSnapshot_HonoursUserGlobalConfig(t *testing.T) {
+	repo := newRepo(t)
+	head := commit(t, repo, "one", map[string]string{"a.txt": "a\n"})
+	cfgDir := t.TempDir()
+	excludes := filepath.Join(cfgDir, "excludes")
+	if err := os.WriteFile(excludes, []byte("*.tmp\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	global := filepath.Join(cfgDir, "gitconfig")
+	cfg := "[core]\n\texcludesFile = " + filepath.ToSlash(excludes) + "\n"
+	if err := os.WriteFile(global, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	write(t, repo, "scratch.tmp", "local only\n")
+
+	if got := g(t, repo, "status", "--porcelain"); got != "" {
+		t.Fatalf("precondition: git status should be clean, got %q", got)
+	}
+	dirty, err := IsDirty(context.Background(), repo)
+	if err != nil || dirty {
+		t.Fatalf("IsDirty = %v, %v; want false like git status", dirty, err)
+	}
+	snap := snapshot(t, repo)
+	if got, want := g(t, repo, "rev-parse", snap+"^{tree}"), g(t, repo, "rev-parse", head+"^{tree}"); got != want {
+		t.Fatalf("snapshot tree %s carries the globally ignored file; want HEAD's tree %s", got, want)
+	}
+}

@@ -56,21 +56,27 @@ func checkVersion() error {
 	return versionErr
 }
 
-// hardenedEnv pins git's behaviour: no system or global config, no prompts, English messages.
-func hardenedEnv(extra []string) []string {
-	env := append(os.Environ(),
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL="+os.DevNull, // honoured by git >= 2.32, harmless before
-		"GIT_TERMINAL_PROMPT=0",
-		"LC_ALL=C",
-	)
+// hardenedEnv pins git's behaviour: no prompts, English messages and, unless
+// userConfig, no system or global config. The hub's and workers' own
+// repositories are hermetic; the user's working tree is read with the user's
+// config (core.autocrlf, core.excludesFile, …) so a snapshot and IsDirty agree
+// with what `git status` shows them.
+func hardenedEnv(extra []string, userConfig bool) []string {
+	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	if !userConfig {
+		env = append(env,
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_CONFIG_GLOBAL="+os.DevNull, // honoured by git >= 2.32, harmless before
+		)
+	}
 	return append(env, extra...)
 }
 
 type runner struct {
-	dir   string   // working directory
-	env   []string // extra KEY=VALUE entries
-	stdin io.Reader
+	dir        string   // working directory
+	env        []string // extra KEY=VALUE entries
+	stdin      io.Reader
+	userConfig bool // read the user's system and global git config (their working tree only)
 }
 
 // git runs `git <args>` and returns stdout. A failure carries git's stderr.
@@ -81,7 +87,7 @@ func (c runner) git(ctx context.Context, args ...string) ([]byte, error) {
 	full := append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "gc.auto=0"}, args...)
 	c2 := exec.CommandContext(ctx, "git", full...)
 	c2.Dir = c.dir
-	c2.Env = hardenedEnv(c.env)
+	c2.Env = hardenedEnv(c.env, c.userConfig)
 	c2.Stdin = c.stdin
 	var stdout, stderr bytes.Buffer
 	c2.Stdout, c2.Stderr = &stdout, &stderr
@@ -154,6 +160,6 @@ func ResolveCommit(ctx context.Context, repoDir, rev string) (string, error) {
 // IsDirty reports whether the working tree has tracked changes or untracked,
 // non-ignored files: the files a dirty snapshot would carry.
 func IsDirty(ctx context.Context, repoDir string) (bool, error) {
-	out, err := in(repoDir).out(ctx, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal")
+	out, err := runner{dir: repoDir, userConfig: true}.out(ctx, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal")
 	return out != "", err
 }
