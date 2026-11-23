@@ -70,11 +70,14 @@ func TestInit_SkeletonIsValidManifest(t *testing.T) {
 	}
 }
 
-func TestInit_StubAndInstallArriveInM3(t *testing.T) {
-	for _, args := range [][]string{{"--stub", "github-actions"}, {"--install", "release"}} {
-		code, _, stderr := invoke(Init, args...)
-		if code != 64 || !strings.Contains(stderr, "arrive in M3") {
-			t.Errorf("init %v: exit %d, stderr %q", args, code, stderr)
+func TestInit_StubFlagsAreWired(t *testing.T) {
+	for args, want := range map[string]string{
+		"--stub github-actions": "--stub needs --install",
+		"--install release":     "--install applies to --stub",
+	} {
+		code, _, stderr := invoke(Init, strings.Fields(args)...)
+		if code != 64 || !strings.Contains(stderr, want) {
+			t.Errorf("init %s: exit %d, stderr %q, want 64 and %q", args, code, stderr, want)
 		}
 	}
 }

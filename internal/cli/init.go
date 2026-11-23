@@ -38,7 +38,7 @@ func Init(args []string, stdout, stderr io.Writer) int {
 	case len(pos) > 0:
 		err = usagef("unexpected arguments")
 	case *stub != "" || *install != "":
-		err = usagef("init --stub and --install arrive in M3")
+		err = InitStubsFlags(*stub, *install, *force, stdout, stderr)
 	case *local && *force:
 		err = usagef("--force does not apply to --local: it never overwrites an existing config or token; move the old files away first")
 	case *local:

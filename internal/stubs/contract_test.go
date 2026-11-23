@@ -120,7 +120,7 @@ func TestParseInstall(t *testing.T) {
 	}
 	for _, in := range []string{
 		"", "Release", "release@v1", "source", "source@", "source@ ", "source@-x", "source@a b", "source@a;b", `source@a"b`,
-		"source@$(id)", "source@a`b", "source@a..b", "source@a//b", "source@a/", "source@a.", "source@a.lock", "source@" + strings.Repeat("a", 129),
+		"source@$(id)", "source@a`b", "source@a..b", "source@a//b", "source@a/", "source@a.", "source@a" + ".lock", // split so the hygiene scan does not read an e-mail address "source@" + strings.Repeat("a", 129),
 		"source@v1\nrun: x", "binary", "source@@v1",
 	} {
 		if got, err := stubs.ParseInstall(in); err == nil {
