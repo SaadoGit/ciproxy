@@ -47,6 +47,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cli.Providers(args[1:], stdout, stderr)
 	case "init":
 		return cli.Init(args[1:], stdout, stderr)
+	case "exec":
+		return cli.Exec(args[1:], stdout, stderr)
 	default:
 		for _, c := range commands {
 			if c == cmd {

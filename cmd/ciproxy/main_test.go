@@ -7,7 +7,7 @@ import (
 )
 
 func TestRun(t *testing.T) {
-	stubs := []string{"worker", "exec"}
+	stubs := []string{"worker"}
 	for _, cmd := range stubs {
 		t.Run(cmd, func(t *testing.T) {
 			var out, errb bytes.Buffer
@@ -23,7 +23,7 @@ func TestRun(t *testing.T) {
 		})
 	}
 
-	for _, cmd := range []string{"hub", "run", "cancel", "status", "providers", "init"} {
+	for _, cmd := range []string{"hub", "run", "cancel", "status", "providers", "init", "exec"} {
 		t.Run(cmd+" is wired", func(t *testing.T) {
 			var out, errb bytes.Buffer
 			// A bad flag fails in flag parsing, before any config, file or hub is touched.
