@@ -15,7 +15,9 @@ import (
 	"github.com/ciproxy/ciproxy/internal/fsstore"
 	"github.com/ciproxy/ciproxy/internal/provider"
 	"github.com/ciproxy/ciproxy/internal/provider/codemagic"
+	"github.com/ciproxy/ciproxy/internal/provider/githubactions"
 	"github.com/ciproxy/ciproxy/internal/provider/worker"
+	"github.com/ciproxy/ciproxy/internal/provider/xcodecloud"
 	"github.com/ciproxy/ciproxy/internal/store"
 )
 
@@ -78,14 +80,26 @@ func Build(d Deps) ([]provider.Provider, http.Handler, error) {
 		switch e.Type {
 		case config.TypeWorker:
 			out = append(out, srv.Provider(e))
+		case config.TypeGitHubActions:
+			p, err := githubactions.New(e, githubactions.Options{Resolve: cfg.Resolve, Clock: d.Clock})
+			if err != nil {
+				return nil, nil, fmt.Errorf("providers[%s]: %w", e.ID, err)
+			}
+			out = append(out, p)
+		case config.TypeXcodeCloud:
+			p, err := xcodecloud.New(e, xcodecloud.Options{Resolve: cfg.Resolve, Clock: d.Clock})
+			if err != nil {
+				return nil, nil, fmt.Errorf("providers[%s]: %w", e.ID, err)
+			}
+			out = append(out, p)
 		case config.TypeCodemagic:
 			p, err := codemagic.New(e, codemagic.Options{Resolve: cfg.Resolve, Clock: d.Clock, MaxArtifactMB: cfg.Limits.ArtifactMaxMB})
 			if err != nil {
 				return nil, nil, fmt.Errorf("providers[%s]: %w", e.ID, err)
 			}
 			out = append(out, p)
-		default:
-			return nil, nil, fmt.Errorf("providers[%s]: type %q is not implemented yet", e.ID, e.Type)
+		default: // config validation already refuses any other type
+			return nil, nil, fmt.Errorf("providers[%s]: unknown type %q", e.ID, e.Type)
 		}
 	}
 	if srv == nil {

@@ -100,11 +100,12 @@ providers:
 	}
 }
 
-func TestBuild_HostedTypesNotYetBuilt(t *testing.T) {
+func TestBuild_GitHubActions(t *testing.T) {
 	d := deps(t, `providers:
-  - {id: gha, type: github-actions, token: "env:G", projects: {example-app: {repo: example-org/example-app, workflow: ciproxy.yml, default_branch: main}}}
+  - {id: gha, type: github-actions, token: "env:G", projects: {example-app: {repo: example-org/example-app, workflow: ciproxy.yml, default_branch: main}}, runners: {linux/amd64: ubuntu-24.04}}
 `, map[string]string{"G": "dispatch-token"})
-	if _, _, err := Build(d); err == nil || !strings.Contains(err.Error(), "not implemented yet") {
-		t.Fatalf("err = %v", err)
+	ps, _, err := Build(d)
+	if err != nil || len(ps) != 1 || ps[0].Info().Type != "github-actions" || ps[0].Info().Ref != provider.RefReachable {
+		t.Fatalf("Build = %v, %v", ps, err)
 	}
 }
