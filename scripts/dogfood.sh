@@ -126,12 +126,16 @@ done
 [ "$ready" -eq 1 ] || { echo "dogfood: $hub_url/healthz did not answer 200 in 30s" >&2; exit 1; }
 echo "hub up at $hub_url"
 
-# The worker has its own home: the hub URL and the worker token only.
+# The worker has its own home: the hub URL, the worker token and its load limits.
+# The defaults (stop accepting work below 2048 MB free memory) keep a shared
+# machine usable, but on a small VM or container the worker would never accept
+# the run and it would sit pending. This worker only runs this script's two
+# jobs, so it takes work whatever the load.
 mkdir -p "$worker_home/secrets"
 chmod 700 "$worker_home/secrets"
 cp "$hub_home/secrets/worker.token" "$worker_home/secrets/worker.token"
 chmod 600 "$worker_home/secrets/worker.token"
-printf 'worker:\n  {id: local, hub: "%s", token: "file:secrets/worker.token", slots: 1}\n' "$hub_url" >"$worker_home/config.yaml"
+printf 'worker:\n  {id: local, hub: "%s", token: "file:secrets/worker.token", slots: 1, max_cpu: 1, min_free_mem_mb: 1}\n' "$hub_url" >"$worker_home/config.yaml"
 chmod 600 "$worker_home/config.yaml"
 
 say "starting the worker"
