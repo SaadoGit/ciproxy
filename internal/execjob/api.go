@@ -5,13 +5,12 @@
 // never imports execjob. The CLI (`exec`, U2.2) and workerd (U2.3b) import
 // execjob; neither is imported here.
 //
-// This file holds the contract: types and signatures with stub bodies. U2.2
-// replaces the bodies and adds run.go (steps and shells), env.go, artifacts.go,
-// result.go and plan.go; the exported API does not change.
+// This file holds the contract: the types and the documentation of the
+// functions. run.go (Run: steps and shells), env.go, artifacts.go, result.go
+// (WriteResult) and plan.go (Plan, HostPlatform) hold the bodies.
 package execjob
 
 import (
-	"context"
 	"errors"
 	"io"
 	"time"
@@ -20,8 +19,6 @@ import (
 	"github.com/ciproxy/ciproxy/internal/manifest"
 	"github.com/ciproxy/ciproxy/internal/wire"
 )
-
-var errNotImplemented = errors.New("execjob: not implemented")
 
 // Exit codes the executor decides (the others are the job's own, or ciproxy's
 // CLI codes of DESIGN §1).
@@ -136,68 +133,4 @@ type Result struct {
 	// relative to OutDir (which is their path relative to Dir), the same
 	// shape the hub lists. The result file is never in the list.
 	Artifacts []wire.Artifact
-}
-
-// Run executes the job and always leaves ciproxy-result.json in Spec.OutDir
-// for each of the four outcomes (WriteResult). Steps, in order:
-//
-//  1. Validate the Spec and create OutDir.
-//  2. Observe the checkout's SHA (`git rev-parse HEAD` in Dir). When
-//     ExpectedSHA is set and differs: write the result, return sha_mismatch.
-//     A failure to read it is an error only when ExpectedSHA is set.
-//  3. Run each Job.Run entry as one script, in order, stopping at the first
-//     non-zero exit: native, a script file run by the job shell (bash
-//     -euo pipefail, sh -e, pwsh -NoProfile -File; cmd /d /c; the default is
-//     bash on Unix and pwsh on Windows) in a private temp directory outside
-//     Dir; container (Job.Container non-nil): `sh -ec <script>` through
-//     contain (§7.1). All through contain.Start.
-//  4. Collect Job.Artifacts (doublestar globs relative to Dir) into OutDir:
-//     regular files only, no symlink (neither a matched symlink nor a path
-//     through a symlinked directory), no path outside Dir, never
-//     ciproxy-result.json. Collected after passed, failed and timeout.
-//  5. Write the result file, return.
-//
-// The returned error means the executor itself could not run (infrastructure:
-// bad Spec, git or shell missing, docker failing to start, an unwritable
-// OutDir, a containment failure). No outcome is claimed, no result file is
-// written for it, and the caller treats it as infra_error (hosted: a missing
-// file with a failed step is infra_error/setup, §3.2).
-//
-// Cancelling ctx stops the tree and returns an error wrapping
-// context.Cause(ctx), with no result file: gracefully by default, at once when
-// the cause is ErrFenced. Run returns only after the tree is gone (contain's
-// Wait guarantee).
-func Run(ctx context.Context, s Spec) (Result, error) {
-	return Result{}, errNotImplemented
-}
-
-// WriteResult writes r as dir/ciproxy-result.json (wire.ResultFile), atomically
-// (temp file then rename), mode 0644. Run calls it for every outcome; it is
-// exported for callers that must write a result themselves.
-func WriteResult(dir string, r wire.Result) error {
-	return errNotImplemented
-}
-
-// Plan computes the cache step of a hosted stub (`ciproxy exec --plan`, §7.2)
-// for job on the given platform, reading hashed files from repoDir:
-//
-//	key         = ciproxy-<job>-<os>-<arch>-<hex sha256 of the rendered entry keys, each followed by "\n">
-//	restoreKey  = ciproxy-<job>-<os>-<arch>-
-//	paths       = the union of every entry's paths, as written, in first-seen order
-//
-// so a lockfile bump misses key but restores the previous cache through
-// restoreKey. job is job.Name. Each entry key is a template with three forms:
-// {{os}}, {{arch}} and {{hash "path"}} (the hex sha256 of that one file under
-// repoDir; path is slash-separated, relative, and may not leave repoDir). An
-// unknown template, or a hashed file that cannot be read, is an error. A job
-// without cache entries yields empty strings and no error: the stub has no
-// cache step.
-func Plan(job manifest.Job, os, arch, repoDir string) (key, restoreKey string, paths []string, err error) {
-	return "", "", nil, errNotImplemented
-}
-
-// HostPlatform returns the platform this process runs on, in the manifest's
-// vocabulary (runtime.GOOS "darwin" is "macos").
-func HostPlatform() (os, arch string) {
-	return "", ""
 }
