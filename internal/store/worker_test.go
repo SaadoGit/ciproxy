@@ -155,8 +155,8 @@ func TestStore_ExpireLease_ArmedValueGuard(t *testing.T) {
 	stale(t, db.ExpireLease(testCtx(t), "att1", at(60), at(71))) // armed before the send moved it
 	ok(t, db.ExpireLease(testCtx(t), "att1", at(70), at(71)))
 	a := getAttempt(t, db, "att1")
-	if a.State != wire.AttemptLost || a.BilledMin != 0 || !a.FinishedAt.Equal(at(71)) {
-		t.Fatalf("expired attempt = %+v, want lost", a)
+	if a.State != wire.AttemptLost || a.ErrClass != wire.ErrClassTransient || a.BilledMin != 0 || !a.FinishedAt.Equal(at(71)) {
+		t.Fatalf("expired attempt = %+v, want lost with class transient (R6-1)", a)
 	}
 	if l := getLeg(t, db, legID("r1", "a")); l.State != wire.LegQueued || l.ExcludedProvider != worker {
 		t.Fatalf("leg = %+v, want requeued excluding the worker", l)
@@ -255,8 +255,8 @@ func TestStore_WorkerHello_GreaterBootIDStartsNewSessionAndLosesOldLeases(t *tes
 	if w.SessionEpoch != 2 || w.BootID != "boot-2" {
 		t.Fatalf("second hello = %+v, want epoch 2", w)
 	}
-	if a := getAttempt(t, db, "sent"); a.State != wire.AttemptLost {
-		t.Fatalf("lease of the previous session = %s, want lost", a.State)
+	if a := getAttempt(t, db, "sent"); a.State != wire.AttemptLost || a.ErrClass != wire.ErrClassTransient {
+		t.Fatalf("lease of the previous session = %s/%q, want lost with class transient (R6-1)", a.State, a.ErrClass)
 	}
 	if l := getLeg(t, db, legID("r1", "a")); l.State != wire.LegQueued || l.ExcludedProvider != worker {
 		t.Fatalf("leg of the lost lease = %+v, want requeued", l)

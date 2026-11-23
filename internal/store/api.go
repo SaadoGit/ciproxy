@@ -541,8 +541,9 @@ func (db *DB) FinalizeAttempt(ctx context.Context, in Finalize) error {
 
 // ExpireLease (§4.1, §5.2 Expiry). Guard: attempt live and lease_expires_at
 // still equals armedExpiry, the value the timer was armed with. Effects:
-// FinalizeAttempt with lost, billed 0. A renewal that lands first makes it
-// ErrStale.
+// FinalizeAttempt with lost, err_class transient (R6-1: a lost attempt is a
+// transient infrastructure failure, so §4.2 may reuse the only eligible
+// provider), billed 0. A renewal that lands first makes it ErrStale.
 func (db *DB) ExpireLease(ctx context.Context, attemptID string, armedExpiry, now time.Time) error {
 	return db.update(ctx, func(t *txn) error {
 		var n int
@@ -553,7 +554,7 @@ func (db *DB) ExpireLease(ctx context.Context, attemptID string, armedExpiry, no
 		if n == 0 {
 			return ErrStale
 		}
-		return t.finalize(Finalize{AttemptID: attemptID, State: wire.AttemptLost, Now: now})
+		return t.finalize(Finalize{AttemptID: attemptID, State: wire.AttemptLost, ErrClass: wire.ErrClassTransient, Now: now})
 	})
 }
 
@@ -646,7 +647,7 @@ type Hello struct {
 
 // WorkerHello (§5.2 Session). Boot ID greater than the stored one: session
 // epoch incremented, live attempts bound to the previous epoch (epoch > 0)
-// finalized lost, caps, load and last_seen stored. Equal: the current session
+// finalized lost with err_class transient (R6-1), caps, load and last_seen stored. Equal: the current session
 // returned unchanged (its reply was lost). Smaller: ErrStale; the caller
 // reads the worker row for the 409 body. The workers row is created on the
 // first hello.
@@ -687,7 +688,7 @@ func (db *DB) WorkerHello(ctx context.Context, in Hello) (Worker, error) {
 			return err
 		}
 		for _, id := range lost {
-			if err := t.finalize(Finalize{AttemptID: id, State: wire.AttemptLost, Now: in.Now}); err != nil {
+			if err := t.finalize(Finalize{AttemptID: id, State: wire.AttemptLost, ErrClass: wire.ErrClassTransient, Now: in.Now}); err != nil {
 				return err
 			}
 		}

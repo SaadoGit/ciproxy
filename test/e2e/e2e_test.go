@@ -223,8 +223,9 @@ func TestE2E_DetachThenAttach(t *testing.T) {
 
 func TestE2E_KillWorkerMidJobRetriesOrErrors(t *testing.T) {
 	t.Parallel()
-	// With one worker the retry has nowhere else to go: §4.2 excludes the
-	// provider that just failed. A short queue_timeout bounds that wait.
+	// With one worker the retry goes back to it once it is back: a lost
+	// attempt is transient (R6-1), so §4.2 may reuse the only eligible
+	// provider. A short queue_timeout makes a regression fail fast.
 	t.Run("single_worker", func(t *testing.T) { killWorkerMidJob(t, false) })
 	// With a spare provider the retry has somewhere to go and must pass.
 	t.Run("with_spare_worker", func(t *testing.T) { killWorkerMidJob(t, true) })
@@ -275,13 +276,15 @@ func killWorkerMidJob(t *testing.T, spare bool) {
 		if len(states) != 2 || passed != 1 {
 			t.Errorf("passed after a retry should show lost then passed, got %v", states)
 		}
+		if !spare && (len(states) != 2 || states[0] != "lost@local" || states[1] != "passed@local") {
+			t.Errorf("single worker: attempts %v, want [lost@local passed@local] (R6-1)", states)
+		}
 		if got := len(pidFiles(dir)); got != 2 {
 			t.Errorf("the job ran %d times, want 2 (the killed one and the retry)", got)
 		}
 	case "errored":
-		if spare {
-			t.Errorf("errored/%s although a spare provider was available", leg.Reason)
-		}
+		// R6-1: with a spare worker, or the same worker back, the retry must run.
+		t.Errorf("errored/%s although an eligible provider was available for the retry (spare=%v)", leg.Reason, spare)
 		switch leg.Reason {
 		case "retries_exhausted", "outcome_unknown", "no_provider":
 		default:

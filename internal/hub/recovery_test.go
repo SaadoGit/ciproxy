@@ -605,3 +605,37 @@ func TestHub_BusyEligibleProviderNeverTimesOut(t *testing.T) {
 		}
 	}
 }
+
+// R6-1: a lost attempt is a transient infrastructure failure, so when the
+// worker that lost it is the only eligible provider, the retry goes back to it
+// (the default `init --local` topology) instead of waiting out queue_timeout.
+func TestHub_LostAttemptRetriesOnTheOnlyProvider(t *testing.T) {
+	h := newHarness(t)
+	w := mock.New(mock.Config{Info: provider.Info{ID: "mac-1", Type: "mock", Trust: provider.TrustLocal, Priority: 100,
+		Ref: provider.RefNone, Logs: provider.LogPush}, Vendor: mock.NewVendor(h.clock.Now)})
+	w.Vendor().SetDefault(mock.Script{Duration: time.Hour})
+	h.add(w)
+	h.start()
+	hello := func(boot string) {
+		t.Helper()
+		if _, err := h.db.WorkerHello(context.Background(), store.Hello{ProviderID: "mac-1", BootID: boot,
+			Caps: wire.WorkerCaps{OS: "linux", Arch: "amd64", Slots: 1}, Load: wire.WorkerLoad{Accepting: true}, Now: h.clock.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hello("boot-1")
+	r := h.submit(h.commit(map[string]string{".ciproxy.yaml": fastManifest}), "fast", "main")
+	h.until("claimed", 0, func() bool { return len(h.attempts(r)) == 1 })
+	h.clock.Advance(60 * time.Second)
+	h.until("lease expiry", 0, func() bool { return h.attempts(r)[0].State == wire.AttemptLost })
+	if c := h.attempts(r)[0].ErrClass; c != wire.ErrClassTransient {
+		t.Fatalf("lost attempt class = %q, want transient", c)
+	}
+
+	hello("boot-2") // the worker comes back (a new session) and is the only eligible provider
+	h.hub.Changed() // what the worker handler does after the hello commits
+	h.until("retry claimed on the same worker", 0, func() bool { return len(h.attempts(r)) == 2 })
+	if a := h.attempts(r)[1]; a.ProviderID != "mac-1" || a.Seq != 2 || !a.Live() {
+		t.Fatalf("second attempt = %s on %s seq %d, want live on mac-1 seq 2", a.State, a.ProviderID, a.Seq)
+	}
+}
