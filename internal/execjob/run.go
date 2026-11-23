@@ -221,14 +221,10 @@ func (x *executor) step(ctx context.Context, i int, entry string, budget time.Du
 	case w = <-done:
 	case <-timer.C:
 		timedOut = true
-		err = p.Kill()
+		err = x.stop(p, true)
 		w = <-done
 	case <-ctx.Done():
-		if errors.Is(context.Cause(ctx), ErrFenced) {
-			err = p.Fence()
-		} else {
-			err = p.Kill()
-		}
+		err = x.stop(p, !errors.Is(context.Cause(ctx), ErrFenced))
 		w = <-done
 		return 0, false, cancelOr(ctx, errors.Join(err, w.err))
 	}
@@ -236,6 +232,24 @@ func (x *executor) step(ctx context.Context, i int, entry string, budget time.Du
 		return 0, false, fmt.Errorf("execjob: %w", err)
 	}
 	return w.exit.Code, timedOut, nil
+}
+
+// stop ends p's tree: at once when it is not graceful (a fence), else with the
+// grace of Kill, which closing Spec.Fence cuts short (a fence during a
+// graceful stop must still kill the tree immediately, I6).
+func (x *executor) stop(p *contain.Proc, graceful bool) error {
+	if !graceful {
+		return p.Fence()
+	}
+	killed := make(chan error, 1)
+	go func() { killed <- p.Kill() }()
+	select {
+	case err := <-killed:
+		return err
+	case <-x.s.Fence:
+		ferr := p.Fence() // a fence ends the grace: Kill's wait sees the tree gone
+		return errors.Join(ferr, <-killed)
+	}
 }
 
 // script writes entry to a private file and returns the command that runs it

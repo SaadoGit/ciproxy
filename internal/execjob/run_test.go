@@ -259,6 +259,37 @@ func TestRun_CancelStopsTheTreeAndWritesNoResult(t *testing.T) {
 	}
 }
 
+// A fence during a graceful stop ends the grace: a step that ignores SIGTERM is
+// gone well before contain.KillGrace (10s) once Spec.Fence is closed.
+func TestRun_FenceEscalatesAGracefulStop(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Kill is TerminateJobObject on Windows: there is no grace to cut short")
+	}
+	s, _ := newSpec(t, manifest.Job{Run: []string{"trap '' TERM; while true; do sleep 0.1; done"}})
+	fence := make(chan struct{})
+	s.Fence = fence
+	ctx, cancel := context.WithCancel(context.Background())
+	s.Journal = func(e contain.Entry) error {
+		if e.PGID > 0 {
+			go func() {
+				time.Sleep(300 * time.Millisecond) // let bash install its trap
+				cancel()                           // graceful: SIGTERM, which the step ignores
+				time.Sleep(500 * time.Millisecond)
+				close(fence) // now the grace must end
+			}()
+		}
+		return nil
+	}
+	start := time.Now()
+	_, err := Run(ctx, s)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %v, want the cancellation", err)
+	}
+	if d := time.Since(start); d < 700*time.Millisecond || d > 5*time.Second {
+		t.Fatalf("Run took %s: want the fence (about 0.8s) to end the grace, not SIGKILL after %s", d, contain.KillGrace)
+	}
+}
+
 func TestRun_JournalSeesEveryStep(t *testing.T) {
 	s, _ := newSpec(t, manifest.Job{Run: []string{"echo 1", "echo 2"}})
 	var entries []contain.Entry

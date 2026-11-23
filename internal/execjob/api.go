@@ -110,6 +110,12 @@ type Spec struct {
 	// caller records it before the process can run user code (§6.4). Each step
 	// is one process: the caller upserts the entry by Lease. nil = no journal.
 	Journal func(contain.Entry) error
+	// Fence, when closed, fences the job at once: its tree is killed with no
+	// grace even while a graceful stop (a cancelled ctx, the job's timeout) is
+	// still inside its grace period. Cancelling ctx with the cause ErrFenced
+	// does the same when nothing else has cancelled it yet; Fence is for the
+	// caller that must escalate after that. nil = never.
+	Fence <-chan struct{}
 	// CacheMounts are the bind mounts of the job's cache paths in container
 	// mode (§5.3 step 6), allocated by workspace. Ignored for native jobs.
 	CacheMounts []contain.Mount
