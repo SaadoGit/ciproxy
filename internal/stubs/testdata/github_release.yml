@@ -35,11 +35,11 @@ jobs:
         run: |
           set -euo pipefail
           case "$(uname -s)-$(uname -m)" in
-            Linux-x86_64) platform=linux_amd64; want=0000000000000000000000000000000000000000000000000000000000000000 ;;
-            Linux-aarch64|Linux-arm64) platform=linux_arm64; want=0000000000000000000000000000000000000000000000000000000000000000 ;;
-            Darwin-x86_64) platform=darwin_amd64; want=0000000000000000000000000000000000000000000000000000000000000000 ;;
-            Darwin-arm64) platform=darwin_arm64; want=0000000000000000000000000000000000000000000000000000000000000000 ;;
-            MINGW*-x86_64|MSYS*-x86_64) platform=windows_amd64; want=0000000000000000000000000000000000000000000000000000000000000000 ;;
+            Linux-x86_64) platform=linux_amd64; want=355bc458e8f8daa3b8bc17686c42b1322f4f0de17537b5be17c402fe5ef6f002 ;;
+            Linux-aarch64|Linux-arm64) platform=linux_arm64; want=a8100774d5db6a085871bca796dcb62b4f9166c462f7f9e0254d683369ab19d1 ;;
+            Darwin-x86_64) platform=darwin_amd64; want=bb734ad56a34f2a706c52547ff1a54e9c7b620b1888a0b52a8a24d1967547b93 ;;
+            Darwin-arm64) platform=darwin_arm64; want=ba6d3b889eb73349686f3098ea18dfebeb6c41d864c0e43ddbba54f1c6fdd77a ;;
+            MINGW*-x86_64|MSYS*-x86_64) platform=windows_amd64; want=d080350324ee295c0842417ecb5103ee5d0aac2b057edd1cec9dc69d36761b67 ;;
             *) echo "no ciproxy release for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
           esac
           mkdir -p "$CIPROXY_BIN"

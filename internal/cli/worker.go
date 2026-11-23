@@ -14,9 +14,6 @@ import (
 	"github.com/ciproxy/ciproxy/internal/workerd"
 )
 
-// workerVersion is what a worker reports to the hub in its sync.
-const workerVersion = "0.1.0"
-
 // Worker is `ciproxy worker --config PATH`: the executor daemon. It dials the
 // hub named by the `worker:` block, runs the leases it is given and keeps
 // going until SIGINT or SIGTERM, then cancels its jobs, posts what can be
@@ -59,7 +56,7 @@ func workerWith(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	}
 	fmt.Fprintf(stdout, "ciproxy worker %s: syncing with %s\n", w.ID, w.Hub)
 	err = workerd.Run(ctx, workerd.Options{Hub: w.Hub, Token: token, CA: inHome(w.CA), ID: w.ID, Slots: w.Slots,
-		Tags: w.Tags, WorkDir: inHome(w.WorkDir), MaxCPU: w.MaxCPU, MinFreeMemMB: w.MinFreeMemMB, Version: workerVersion,
+		Tags: w.Tags, WorkDir: inHome(w.WorkDir), MaxCPU: w.MaxCPU, MinFreeMemMB: w.MinFreeMemMB, Version: Version,
 		Logf: func(format string, a ...any) { fmt.Fprintf(stderr, "ciproxy worker: "+format+"\n", a...) }})
 	if err != nil {
 		fmt.Fprintf(stderr, "ciproxy worker: %v\n", err)

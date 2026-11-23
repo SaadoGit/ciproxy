@@ -1,7 +1,8 @@
 # Fast lane: `make check`. Full lane (once per milestone): `make gate`.
+# Release archives: `make dist VERSION=v0.1.0` (see scripts/dist).
 SHELL := /bin/sh
 
-.PHONY: check gate build
+.PHONY: check gate build dist
 
 check:
 	gofmt -l . | (! grep .)
@@ -18,3 +19,9 @@ gate: check
 
 build:
 	CGO_ENABLED=0 go build -trimpath -o bin/ciproxy ./cmd/ciproxy
+
+# Five reproducible archives and dist/SHA256SUMS, every binary stamped VERSION.
+dist:
+	@test -n "$(VERSION)" || { echo "usage: make dist VERSION=v0.1.0" >&2; exit 2; }
+	rm -rf dist
+	go run ./scripts/dist -version "$(VERSION)" -out dist

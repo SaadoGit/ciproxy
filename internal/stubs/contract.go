@@ -174,6 +174,11 @@ const sourcePrefix = "source@"
 type Install struct {
 	Mode InstallMode
 	Rev  string // InstallSource only: a 40-hex commit or a tag
+
+	// InstallRelease only, filled by ParseReleaseSums: the release tag the stub
+	// pins and the SHA-256 of its archive per platform ("linux_amd64" → hex).
+	Version string
+	Sums    map[string]string
 }
 
 // revRe admits what a commit or a tag name needs and nothing a shell or YAML

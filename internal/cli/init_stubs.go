@@ -7,10 +7,12 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ciproxy/ciproxy/internal/manifest"
 	"github.com/ciproxy/ciproxy/internal/stubs"
@@ -26,16 +28,29 @@ var stubFiles = map[string]struct {
 	"codemagic":      {stubs.CodemagicPath, stubs.Codemagic},
 }
 
-// InitStubsFlags is `init --stub NAMES --install MODE` (DESIGN §1): it finds the
-// repository root from the current directory, reads its .ciproxy.yaml and writes
-// the stubs there. There is no default install mode before M4: `release` has no
-// published archive yet and `source@REV` needs a revision only the owner knows.
+// releaseBase is where `--install release` fetches the SHA256SUMS of the
+// release it pins; a test points it at an httptest server.
+var releaseBase = stubs.ReleaseBaseURL
+
+const (
+	sumsLimit   = 1 << 20 // a SHA256SUMS of five archives is under 1 KiB
+	sumsTimeout = 30 * time.Second
+)
+
+// InitStubsFlags is `init --stub NAMES [--install MODE]` (DESIGN §1): it finds
+// the repository root from the current directory, reads its .ciproxy.yaml and
+// writes the stubs there. Without --install a stamped release installs itself
+// (`release`); a dev build has no release to pin and needs `source@REV`, a
+// revision only the owner knows.
 func InitStubsFlags(stub, install string, force bool, stdout, stderr io.Writer) error {
 	if stub == "" {
 		return usagef("--install applies to --stub: pass --stub github-actions,codemagic")
 	}
 	if install == "" {
-		return usagef("--stub needs --install release or --install source@REV (a full commit SHA or a tag of ciproxy)")
+		if !stubs.ValidReleaseTag(Version) {
+			return usagef("--stub needs --install source@REV (a full commit SHA or a tag of ciproxy): this is a development build (version %q) with no release to install", Version)
+		}
+		install = string(stubs.InstallRelease)
 	}
 	in, err := stubs.ParseInstall(install)
 	if err != nil {
@@ -45,7 +60,50 @@ func InitStubsFlags(stub, install string, force bool, stdout, stderr io.Writer) 
 	if err != nil {
 		return usagef("not inside a git repository: run init at the top of the repository you want to run")
 	}
+	if in.Mode == stubs.InstallRelease {
+		if in, err = fetchRelease(context.Background(), Version); err != nil {
+			return err
+		}
+	}
 	return InitStubs(filepath.FromSlash(root), strings.Split(stub, ","), in, force, nil, stdout, stderr)
+}
+
+// fetchRelease pins release tag: a binary cannot hold the checksum of its own
+// archive, so the checksums of all five platform archives come from the
+// SHA256SUMS the release workflow published next to them.
+func fetchRelease(ctx context.Context, tag string) (stubs.Install, error) {
+	if !stubs.ValidReleaseTag(tag) {
+		return stubs.Install{}, usagef("--install release pins the release this binary was built from, but this is a development build (version %q): use --install source@REV", tag)
+	}
+	url := releaseBase + tag + "/" + stubs.SumsFile
+	in, err := func() (stubs.Install, error) {
+		ctx, cancel := context.WithTimeout(ctx, sumsTimeout)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return stubs.Install{}, err
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return stubs.Install{}, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return stubs.Install{}, fmt.Errorf("HTTP %d", resp.StatusCode)
+		}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, sumsLimit+1))
+		if err != nil {
+			return stubs.Install{}, err
+		}
+		if len(data) > sumsLimit {
+			return stubs.Install{}, fmt.Errorf("larger than %d bytes", sumsLimit)
+		}
+		return stubs.ParseReleaseSums(tag, data)
+	}()
+	if err != nil {
+		return stubs.Install{}, fmt.Errorf("--install release: %s: %v: use --install source@REV if the release is not published", url, err)
+	}
+	return in, nil
 }
 
 // InitStubs writes the named hosted stubs into repoDir for manifest m (read from
@@ -107,9 +165,6 @@ func InitStubs(repoDir string, names []string, install stubs.Install, force bool
 			return err
 		}
 		fmt.Fprintf(stdout, "wrote %s\n", p)
-	}
-	if install.Mode == stubs.InstallRelease && stubs.HasPlaceholderChecksums() {
-		fmt.Fprintln(stderr, "warning: install mode release has no published ciproxy release yet (its checksums are placeholders), so the stub fails at verification; use --install source@REV until the first release")
 	}
 	printStubGuide(stdout, chosen, m)
 	return nil

@@ -9,9 +9,6 @@ import (
 	"github.com/ciproxy/ciproxy/internal/cli"
 )
 
-// version is stamped at build time with -ldflags "-X main.version=...".
-var version = "dev"
-
 // exitUsage is the ciproxy exit code for usage errors.
 const exitUsage = 64
 
@@ -32,7 +29,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		usage(stderr)
 		return 0
 	case "version":
-		fmt.Fprintf(stdout, "ciproxy %s\n", version)
+		fmt.Fprintf(stdout, "ciproxy %s\n", cli.Version)
 		return 0
 	case "hub":
 		return cli.Hub(args[1:], stdout, stderr)
