@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -219,6 +220,39 @@ func TestE2E_DetachThenAttach(t *testing.T) {
 	again := r.run(g, "run", "--attach", id)
 	wantExit(t, again, 0)
 	contains(t, "second attach log", again.stdout, "released code=0")
+}
+
+// R6-3: a run submitted with a title and a description reads them back from
+// GET /v1/status (`status --json`), with the client that submitted it.
+func TestE2E_RunTitleReadBackFromStatus(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOpts{})
+	r.startWorker()
+	g := newRepo(t, manifestYAML(jobDef{Name: "unit", Run: []string{toolLine("stamp", "1", "1")}}), nil)
+
+	const title, desc = "e2e: check the run registry", "first line\nsecond line"
+	res := r.run(g, "run", "unit", "--title", title, "--description", desc, "--json")
+	wantExit(t, res, 0)
+	id := parseRunJSON(t, res).RunID
+
+	st := r.run(g, "status", "--json")
+	wantExit(t, st, 0)
+	var status wire.Status
+	if err := json.Unmarshal([]byte(st.stdout), &status); err != nil {
+		t.Fatalf("status --json: %v\n%s", err, st.stdout)
+	}
+	var found *wire.Run
+	for i := range status.Runs {
+		if status.Runs[i].ID == id {
+			found = &status.Runs[i]
+		}
+	}
+	if found == nil || found.Title != title || found.Description != desc || found.Client != "local" {
+		t.Fatalf("GET /v1/status run %s = %+v, want title %q, description %q, client local", id, found, title, desc)
+	}
+	text := r.run(g, "status")
+	wantExit(t, text, 0)
+	contains(t, "status", text.stdout, title)
 }
 
 func TestE2E_KillWorkerMidJobRetriesOrErrors(t *testing.T) {

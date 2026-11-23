@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -33,7 +34,17 @@ type runOptions struct {
 	out    string
 	json   bool
 	flags  wire.RunFlags
+	// title and description say what the run is for (R6-3): the flags, or
+	// else CIPROXY_RUN_TITLE and CIPROXY_RUN_DESCRIPTION.
+	title, description string
 }
+
+// Environment fallbacks of --title and --description, so an agent can set
+// them once per session.
+const (
+	envRunTitle       = "CIPROXY_RUN_TITLE"
+	envRunDescription = "CIPROXY_RUN_DESCRIPTION"
+)
 
 // Run is `ciproxy run <job|group>`: submit the current commit, stream the
 // logs, fetch artifacts and exit with the result (DESIGN §1). The first
@@ -62,10 +73,14 @@ func parseRun(args []string, stderr io.Writer) (o runOptions, code int, ok bool)
 	set.BoolVar(&o.flags.SkipPreflight, "skip-preflight", false, "skip the secret preflight before a ref is published")
 	set.StringVar(&o.out, "out", "", "download the artifacts of every job into `DIR`/<job>/")
 	set.BoolVar(&o.json, "json", false, "logs to stderr, one final JSON object on stdout")
+	set.StringVar(&o.title, "title", "", "what the run is for: one line, at most 120 bytes (default $"+envRunTitle+")")
+	set.StringVar(&o.description, "description", "", "more about the run: at most 2000 bytes, newlines allowed (default $"+envRunDescription+")")
 	pos, code, ok := parseFlags(set, args)
 	if !ok {
 		return o, code, false
 	}
+	given := map[string]bool{}
+	set.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	var err error
 	switch {
 	case len(pos) > 1:
@@ -90,10 +105,22 @@ func parseRun(args []string, stderr io.Writer) (o runOptions, code int, ok bool)
 	if o.attach != "" && err == nil {
 		set.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "dirty", "no-cache", "no-supersede", "provider", "report", "skip-preflight":
+			case "dirty", "no-cache", "no-supersede", "provider", "report", "skip-preflight", "title", "description":
 				err = usagef("--%s applies to a submission: it cannot be combined with --attach", f.Name)
 			}
 		})
+	}
+	if o.attach == "" && err == nil {
+		// A flag beats the environment, even when given empty.
+		if !given["title"] {
+			o.title = os.Getenv(envRunTitle)
+		}
+		if !given["description"] {
+			o.description = os.Getenv(envRunDescription)
+		}
+		if terr := wire.CheckRunTexts(o.title, o.description); terr != nil {
+			err = usagef("--%v", terr)
+		}
 	}
 	if err != nil {
 		return o, fail(stderr, "run", err), false
@@ -175,7 +202,13 @@ func (s *runSession) submit(ctx context.Context) error {
 		return err
 	}
 	resp, err := s.c.submit(ctx, wire.SubmitRequest{SubmissionID: subID, Project: m.Project, Commit: commit,
-		Branch: branch, Target: s.opts.target, Flags: s.opts.flags})
+		Branch: branch, Target: s.opts.target, Flags: s.opts.flags, Title: s.opts.title, Description: s.opts.description})
+	var he *hubError
+	if errors.As(err, &he) && he.Status == http.StatusBadRequest && he.Code == wire.CodeInvalid &&
+		(strings.HasPrefix(he.Message, "title:") || strings.HasPrefix(he.Message, "description:")) {
+		// hub.require_title, or a hub with stricter limits: the caller's to fix (64).
+		return usagef("--%s", he.Message)
+	}
 	if err != nil {
 		return err
 	}

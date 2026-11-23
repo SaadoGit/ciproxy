@@ -7,6 +7,7 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ciproxy/ciproxy/internal/wire"
 )
@@ -184,8 +185,14 @@ func printRunSummary(w io.Writer, r wire.Run, code int) {
 // printRun is `status RUN`: the run, its legs and each leg's attempts.
 func printRun(w io.Writer, r wire.Run) {
 	fmt.Fprintf(w, "run %s  %s/%s  %s\n", r.ID, r.Project, r.Target, r.State)
-	fmt.Fprintf(w, "  branch %s  commit %s  source %s  created %s  finished %s\n",
-		orDash(r.Branch), short(r.Commit), r.SourceState, stamp(r.CreatedAt), stamp(r.FinishedAt))
+	if r.Title != "" {
+		fmt.Fprintf(w, "  title: %s\n", r.Title)
+	}
+	fmt.Fprintf(w, "  branch %s  commit %s  source %s  client %s  created %s  finished %s\n",
+		orDash(r.Branch), short(r.Commit), r.SourceState, orDash(r.Client), stamp(r.CreatedAt), stamp(r.FinishedAt))
+	if r.Description != "" {
+		fmt.Fprintf(w, "  description:\n    %s\n", strings.ReplaceAll(r.Description, "\n", "\n    "))
+	}
 	if r.Error != "" {
 		fmt.Fprintf(w, "  error: %s\n", r.Error)
 	}
@@ -210,6 +217,14 @@ func printRun(w io.Writer, r wire.Run) {
 	_ = tw.Flush()
 }
 
+// truncate cuts s to n runes, the last one an ellipsis when it cut.
+func truncate(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n-1]) + "…"
+}
+
 func orDash(s string) string {
 	if s == "" {
 		return "-"
@@ -217,12 +232,20 @@ func orDash(s string) string {
 	return s
 }
 
-// printStatus is `status`: recent runs, the queue and the providers.
+// statusTitleRunes is how much of a title one `status` line shows.
+const statusTitleRunes = 40
+
+// printStatus is `status`: recent runs, the queue and the providers. Each
+// run line ends with its title, truncated.
 func printStatus(w io.Writer, st wire.Status) {
 	fmt.Fprintln(w, "RUNS")
 	tw := table(w)
 	for _, r := range st.Runs {
-		fmt.Fprintf(tw, "  %s\t%s/%s\t%s\t%s\t%s\n", r.ID, r.Project, r.Target, r.State, orDash(r.Branch), stamp(r.CreatedAt))
+		fmt.Fprintf(tw, "  %s\t%s/%s\t%s\t%s\t%s", r.ID, r.Project, r.Target, r.State, orDash(r.Branch), stamp(r.CreatedAt))
+		if r.Title != "" {
+			fmt.Fprintf(tw, "\t%s", truncate(r.Title, statusTitleRunes))
+		}
+		fmt.Fprintln(tw)
 	}
 	_ = tw.Flush()
 	fmt.Fprintln(w, "QUEUE")
