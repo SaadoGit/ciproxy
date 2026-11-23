@@ -75,10 +75,20 @@ func (h *Hub) Serve(ctx context.Context, ln net.Listener) error {
 	case <-ctx.Done():
 	}
 	h.cancel() // held long-polls return at once
-	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	sctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancel()
-	return srv.Shutdown(sctx)
+	err := srv.Shutdown(sctx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		// Every handler has returned (h.cancel ended the held ones). What is
+		// left is a connection that never sent a request: Go counts one as
+		// active for 5s after it was accepted. Closing it loses nothing.
+		return srv.Close()
+	}
+	return err
 }
+
+// shutdownGrace is how long Serve waits for connections to go idle on stop.
+var shutdownGrace = 5 * time.Second
 
 // client wraps a client route: bearer token compared in constant time
 // against every client token (§5.1), errors written as wire.ErrorBody.

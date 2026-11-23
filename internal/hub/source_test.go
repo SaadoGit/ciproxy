@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -551,5 +553,38 @@ func TestAPI_CanceledLongPollAnswers503(t *testing.T) {
 	}
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), string(wire.CodeUnavailable)) {
 		t.Fatalf("canceled long-poll = %d %q, want 503 unavailable", rec.Code, rec.Body.String())
+	}
+}
+
+// A client that opened a connection but never sent a request (an interrupted
+// `ciproxy run` can leave one) must not make the hub's stop fail: Go waits up
+// to 5s for such a connection, then Serve closes it and returns cleanly.
+func TestAPI_StopWithAnUnusedConnectionIsClean(t *testing.T) {
+	old := shutdownGrace
+	shutdownGrace = 200 * time.Millisecond
+	t.Cleanup(func() { shutdownGrace = old })
+	h := newHarness(t)
+	h.start()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	go func() { served <- h.hub.Serve(ctx, ln) }()
+	conn, err := net.Dial("tcp", ln.Addr().String()) // never sends a request
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	time.Sleep(50 * time.Millisecond) // let the server accept it
+	cancel()
+	select {
+	case err := <-served:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			t.Fatalf("Serve on stop = %v, want a clean return", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve did not return after the shutdown grace")
 	}
 }
