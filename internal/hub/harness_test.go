@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -50,8 +51,9 @@ type fakeClock struct {
 }
 
 type fakeWaiter struct {
-	at time.Time
-	ch chan time.Time
+	at     time.Time
+	ch     chan time.Time
+	parked bool // a hub task (attempt runner, source task) sleeping in Hub.sleep
 }
 
 func newFakeClock() *fakeClock { return &fakeClock{now: time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)} }
@@ -63,6 +65,7 @@ func (c *fakeClock) Now() time.Time {
 }
 
 func (c *fakeClock) After(d time.Duration) <-chan time.Time {
+	parked := taskSleep()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	ch := make(chan time.Time, 1)
@@ -70,8 +73,58 @@ func (c *fakeClock) After(d time.Duration) <-chan time.Time {
 		ch <- c.now
 		return ch
 	}
-	c.waiters = append(c.waiters, fakeWaiter{c.now.Add(d), ch})
+	c.waiters = append(c.waiters, fakeWaiter{c.now.Add(d), ch, parked})
 	return ch
+}
+
+// taskSleep reports whether After was called by Hub.sleep on behalf of a hub
+// task: every pause of an attempt runner or a source task goes through
+// Hub.sleep, so a task with a pending sleep is parked on the clock, and a
+// task without one is doing real work. The janitor also sleeps there but is
+// not a task.
+func taskSleep() bool {
+	var pcs [8]uintptr
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs[:])])
+	sleep := false
+	for {
+		f, more := frames.Next()
+		switch {
+		case strings.HasSuffix(f.Function, ".(*Hub).sleep"):
+			sleep = true
+		case strings.HasSuffix(f.Function, ".(*Hub).janitor"):
+			return false
+		}
+		if !more {
+			return sleep
+		}
+	}
+}
+
+// parked counts the pending sleeps of hub tasks.
+func (c *fakeClock) parked() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, w := range c.waiters {
+		if w.parked {
+			n++
+		}
+	}
+	return n
+}
+
+// dropParked forgets the sleeps of a stopped hub's tasks: they returned on
+// the hub's context, and their waiters must not count for the next hub.
+func (c *fakeClock) dropParked() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	kept := c.waiters[:0]
+	for _, w := range c.waiters {
+		if !w.parked {
+			kept = append(kept, w)
+		}
+	}
+	c.waiters = kept
 }
 
 func (c *fakeClock) Advance(d time.Duration) {
@@ -178,7 +231,8 @@ func (h *harness) stop() {
 	if h.hub == nil {
 		return
 	}
-	_ = h.hub.Close() // releases held requests too
+	_ = h.hub.Close() // releases held requests too; returns once every task returned
+	h.clock.dropParked()
 	h.srv.Close()
 	_ = h.files.Close()
 	_ = h.db.Close()
@@ -193,19 +247,38 @@ func (h *harness) restart() {
 // until advances the clock by step between checks of cond, at most 3000
 // times (so a test's simulated time stays bounded), and gives the hub up to
 // 30s of real time: on a loaded machine its goroutines run late, not wrong.
+//
+// It advances only while every hub task is parked on the clock (tasksParked):
+// simulated time never passes while an attempt runner or a source task does
+// real work, which takes no simulated time in production. Otherwise a slow
+// machine lets leases, cooldowns, queue timeouts and vendor jobs end in the
+// middle of a task's database commit or git command.
 func (h *harness) until(what string, step time.Duration, cond func() bool) {
 	h.t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
-	for i := 0; time.Now().Before(deadline); i++ {
+	for advances := 0; time.Now().Before(deadline); {
 		if cond() {
 			return
 		}
-		if step > 0 && i < 3000 {
+		if step > 0 && advances < 3000 && h.tasksParked() {
 			h.clock.Advance(step)
+			advances++
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
 	h.t.Fatalf("timed out waiting for %s", what)
+}
+
+// tasksParked reports whether every running hub task (h.hub.running) is
+// asleep on the fake clock. attMu is taken before the clock's lock, the order
+// the hub itself can only use (the clock calls nothing).
+func (h *harness) tasksParked() bool {
+	if h.hub == nil {
+		return true
+	}
+	h.hub.attMu.Lock()
+	defer h.hub.attMu.Unlock()
+	return h.clock.parked() >= len(h.hub.running)
 }
 
 // settle gives the hub's goroutines a moment of real time with the clock still.
