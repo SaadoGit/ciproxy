@@ -1,0 +1,36 @@
+version: 1
+project: example-app                 # required, [a-z0-9-]+; identity across clones and worktrees
+defaults: {timeout: 30m, workspace: clean, retry: infra}
+supersede: {branches_ignore: [main, "release/*"]}
+jobs:
+  fast:
+    requires: {os: linux, arch: [arm64, amd64], min_trust: hosted-ci}
+    paths: ["src/**", "Cargo.*"]
+    paths_ignore: ["**/*.md"]
+    env: {CARGO_TERM_COLOR: always}
+    cache:
+      - key: cargo-{{os}}-{{arch}}-{{hash "Cargo.lock"}}
+        paths: [target, ~/.cargo/registry]
+    run:
+      - cargo fmt --check
+      - cargo test --workspace
+  apps:
+    requires: {os: linux, docker: true, tags: [android-sdk]}
+    container: {image: "ghcr.io/example-org/android-build:34"}
+    after: [fast]
+    artifacts: ["app/build/outputs/apk/**/*.apk"]
+    run: ["./gradlew assembleRelease"]
+  ios:
+    requires: {os: macos, arch: arm64, tags: [xcode]}
+    timeout: 45m
+    run: ["xcodebuild -scheme App -destination 'generic/platform=iOS' build"]
+  publish:
+    requires: {os: linux, min_trust: local}
+    after: [fast, apps]              # ordering and gating only: no files flow between jobs
+    secrets: [NUGET_KEY]
+    retry: never                     # side effects: never retried, never cached
+    run:
+      - dotnet pack -c Release -o out
+      - dotnet nuget push out/*.nupkg -k "$NUGET_KEY"
+groups:
+  full: [fast, apps, ios]

@@ -1,0 +1,208 @@
+{
+  "full": [
+    {
+      "job": {
+        "name": "fast",
+        "requires": {
+          "os": [
+            "linux"
+          ],
+          "arch": [
+            "arm64",
+            "amd64"
+          ],
+          "min_trust": "hosted-ci"
+        },
+        "paths": [
+          "src/**",
+          "Cargo.*"
+        ],
+        "paths_ignore": [
+          "**/*.md"
+        ],
+        "env": {
+          "CARGO_TERM_COLOR": "always"
+        },
+        "cache": [
+          {
+            "key": "cargo-{{os}}-{{arch}}-{{hash \"Cargo.lock\"}}",
+            "paths": [
+              "target",
+              "~/.cargo/registry"
+            ]
+          }
+        ],
+        "run": [
+          "cargo fmt --check",
+          "cargo test --workspace"
+        ],
+        "timeout": "30m0s",
+        "workspace": "clean",
+        "retry": "infra",
+        "dedupe": true
+      },
+      "hash": "7d4eacc9bb9941c8a0210ade3eddd63d1e017aa5ace1079dab072949323f013e"
+    },
+    {
+      "job": {
+        "name": "apps",
+        "requires": {
+          "os": [
+            "linux"
+          ],
+          "docker": true,
+          "tags": [
+            "android-sdk"
+          ],
+          "min_trust": "hosted-ci"
+        },
+        "run": [
+          "./gradlew assembleRelease"
+        ],
+        "container": {
+          "image": "ghcr.io/example-org/android-build:34"
+        },
+        "after": [
+          "fast"
+        ],
+        "artifacts": [
+          "app/build/outputs/apk/**/*.apk"
+        ],
+        "timeout": "30m0s",
+        "workspace": "clean",
+        "retry": "infra",
+        "dedupe": true
+      },
+      "hash": "d68e772239e5128af4e7cd167f217702caacc0c6c87d67f56e654bc7cf7bdb70"
+    },
+    {
+      "job": {
+        "name": "ios",
+        "requires": {
+          "os": [
+            "macos"
+          ],
+          "arch": [
+            "arm64"
+          ],
+          "tags": [
+            "xcode"
+          ],
+          "min_trust": "hosted-ci"
+        },
+        "run": [
+          "xcodebuild -scheme App -destination 'generic/platform=iOS' build"
+        ],
+        "timeout": "45m0s",
+        "workspace": "clean",
+        "retry": "infra",
+        "dedupe": true
+      },
+      "hash": "ecb7dc85e9f7bbf0416ee4109ea0883256819715e062017289b9521c7857d28f"
+    }
+  ],
+  "publish": [
+    {
+      "job": {
+        "name": "fast",
+        "requires": {
+          "os": [
+            "linux"
+          ],
+          "arch": [
+            "arm64",
+            "amd64"
+          ],
+          "min_trust": "hosted-ci"
+        },
+        "paths": [
+          "src/**",
+          "Cargo.*"
+        ],
+        "paths_ignore": [
+          "**/*.md"
+        ],
+        "env": {
+          "CARGO_TERM_COLOR": "always"
+        },
+        "cache": [
+          {
+            "key": "cargo-{{os}}-{{arch}}-{{hash \"Cargo.lock\"}}",
+            "paths": [
+              "target",
+              "~/.cargo/registry"
+            ]
+          }
+        ],
+        "run": [
+          "cargo fmt --check",
+          "cargo test --workspace"
+        ],
+        "timeout": "30m0s",
+        "workspace": "clean",
+        "retry": "infra",
+        "dedupe": true
+      },
+      "hash": "7d4eacc9bb9941c8a0210ade3eddd63d1e017aa5ace1079dab072949323f013e"
+    },
+    {
+      "job": {
+        "name": "apps",
+        "requires": {
+          "os": [
+            "linux"
+          ],
+          "docker": true,
+          "tags": [
+            "android-sdk"
+          ],
+          "min_trust": "hosted-ci"
+        },
+        "run": [
+          "./gradlew assembleRelease"
+        ],
+        "container": {
+          "image": "ghcr.io/example-org/android-build:34"
+        },
+        "after": [
+          "fast"
+        ],
+        "artifacts": [
+          "app/build/outputs/apk/**/*.apk"
+        ],
+        "timeout": "30m0s",
+        "workspace": "clean",
+        "retry": "infra",
+        "dedupe": true
+      },
+      "hash": "d68e772239e5128af4e7cd167f217702caacc0c6c87d67f56e654bc7cf7bdb70"
+    },
+    {
+      "job": {
+        "name": "publish",
+        "requires": {
+          "os": [
+            "linux"
+          ],
+          "min_trust": "local"
+        },
+        "run": [
+          "dotnet pack -c Release -o out",
+          "dotnet nuget push out/*.nupkg -k \"$NUGET_KEY\""
+        ],
+        "after": [
+          "fast",
+          "apps"
+        ],
+        "secrets": [
+          "NUGET_KEY"
+        ],
+        "timeout": "30m0s",
+        "workspace": "clean",
+        "retry": "never",
+        "dedupe": false
+      },
+      "hash": "9724b32404f42aabb1bc5064c7201238ae5fc06fe6b92e4a3791b4b5ae97a52e"
+    }
+  ]
+}
