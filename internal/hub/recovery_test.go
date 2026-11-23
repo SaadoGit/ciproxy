@@ -2,8 +2,10 @@ package hub
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -108,6 +110,36 @@ func (p *ambiguousFail) Dispatch(ctx context.Context, req provider.DispatchReque
 	return p.Provider.Dispatch(ctx, req)
 }
 
+// reconcileDown answers every Reconcile with an error.
+type reconcileDown struct{ *mock.Provider }
+
+func (p *reconcileDown) Reconcile(context.Context, provider.DispatchRequest) ([]provider.Handle, error) {
+	return nil, &provider.Error{Class: provider.ClassTransient, Err: errErr("vendor API down")}
+}
+
+// staleListing fails dispatches ambiguously (creating nothing) and lists an
+// extra, older build in every Reconcile answer.
+type staleListing struct {
+	*mock.Provider
+	fails atomic.Int32
+	extra atomic.Pointer[provider.Handle]
+}
+
+func (p *staleListing) Dispatch(ctx context.Context, req provider.DispatchRequest) (provider.Handle, error) {
+	if p.fails.Add(-1) >= 0 {
+		return provider.Handle{}, &provider.Error{Class: provider.ClassTransient, Err: errErr("connection reset")}
+	}
+	return p.Provider.Dispatch(ctx, req)
+}
+
+func (p *staleListing) Reconcile(ctx context.Context, req provider.DispatchRequest) ([]provider.Handle, error) {
+	hs, err := p.Provider.Reconcile(ctx, req)
+	if x := p.extra.Load(); x != nil {
+		hs = append(hs, *x)
+	}
+	return hs, err
+}
+
 // outsideBuild makes the vendor start a second, foreign build inside the
 // attempt's reconcile window while it dispatches.
 type outsideBuild struct{ *mock.Provider }
@@ -133,10 +165,49 @@ func TestHub_AmbiguousDispatchUnresolvedIsNotRedispatched(t *testing.T) {
 		if len(at) != 1 || at[0].State != wire.AttemptUnknown || !at[0].BilledEstimated || at[0].BilledMin != 10 {
 			t.Fatalf("attempts %+v", at)
 		}
+		if q := h.quotaRow("gha"); q.UsedMin != 10 || q.ReservedMin != 0 { // the estimate reaches the ledger
+			t.Fatalf("ledger used %.1f reserved %.1f, want 10 and 0", q.UsedMin, q.ReservedMin)
+		}
 		h.clock.Advance(time.Hour)
 		settle()
 		if n := gha.Vendor().Builds(); n != 1 || len(h.attempts(r)) != 1 {
 			t.Fatalf("builds %d: an unresolved dispatch was redispatched", n)
+		}
+	})
+	t.Run("no reconcile answers in the window is unknown", func(t *testing.T) {
+		h := newHarness(t)
+		gha := h.hosted("gha", 50, linux)
+		gha.Vendor().SetDefault(mock.Script{DropReplies: 1, Duration: time.Hour}) // the build exists, its reply is lost
+		h.provs[0] = &reconcileDown{gha}
+		h.start()
+		r := h.submit(h.commit(map[string]string{".ciproxy.yaml": fastManifest}), "fast", "main")
+		if run := h.finished(r); run.State != wire.RunErrored {
+			t.Fatalf("run: %s", run.State)
+		}
+		expectLeg(t, h.leg(r, "fast"), wire.LegErrored, wire.ReasonDispatchUnknown)
+		h.clock.Advance(time.Hour)
+		settle()
+		if at := h.attempts(r); len(at) != 1 || at[0].State != wire.AttemptUnknown || gha.Vendor().Builds() != 1 {
+			t.Fatalf("attempts %+v, builds %d: an unresolved dispatch must not be retried", at, gha.Vendor().Builds())
+		}
+	})
+	t.Run("an old finished attempt's build is not adopted", func(t *testing.T) {
+		h := newHarness(t)
+		gha := h.hosted("gha", 50, linux)
+		stale := &staleListing{Provider: gha}
+		h.provs[0] = stale
+		h.start()
+		h.commit(map[string]string{".ciproxy.yaml": fastManifest})
+		old := h.submit(h.commit(map[string]string{"n": "old"}), "fast", "a")
+		h.finished(old)
+		h.clock.Advance(48 * time.Hour) // far outside any scan of recent runs
+		oa := h.attempts(old)[0]
+		stale.extra.Store(&provider.Handle{ExternalID: oa.ExternalID, URL: oa.ExternalURL, Data: oa.HandleData})
+		stale.fails.Store(1)
+		r := h.submit(h.commit(map[string]string{"n": "new"}), "fast", "b")
+		h.until("the reconcile window", 5*time.Second, func() bool { return h.attempts(r)[0].State != wire.AttemptDispatching })
+		if at := h.attempts(r)[0]; at.State != wire.AttemptInfraError || at.ExternalID != "" {
+			t.Fatalf("attempt %+v adopted the build of %s", at, oa.ID)
 		}
 	})
 	t.Run("several candidates is unknown", func(t *testing.T) {
@@ -449,5 +520,88 @@ func TestHub_MarkDispatchedStaleIsNotRedispatched(t *testing.T) {
 				t.Fatalf("attempt %+v was not polled to the end", at[0])
 			}
 		})
+	}
+}
+
+// poisonHandle returns a handle MarkDispatched cannot store (an injected SQL
+// fault): the runner stops with its attempt live and dispatching.
+type poisonHandle struct{ *mock.Provider }
+
+func (p *poisonHandle) Dispatch(ctx context.Context, req provider.DispatchRequest) (provider.Handle, error) {
+	hd, err := p.Provider.Dispatch(ctx, req)
+	hd.ExternalID = "poison-" + hd.ExternalID
+	return hd, err
+}
+
+// A live attempt whose runner stopped on an error is resumed by the scheduler
+// (reconcile, never redispatch) and finishes.
+func TestHub_LiveAttemptWithoutRunnerIsResumed(t *testing.T) {
+	h := newHarness(t)
+	gha := h.hosted("gha", 50, linux)
+	h.provs[0] = &poisonHandle{gha}
+	h.start()
+	raw, err := sql.Open("sqlite", filepath.Join(h.home, "ciproxy.db")+"?_pragma=busy_timeout(5000)") // the real file; the fault is a trigger
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`CREATE TRIGGER inject_fault BEFORE UPDATE OF state ON attempts
+		WHEN NEW.external_id LIKE 'poison-%' BEGIN SELECT RAISE(ABORT, 'injected fault'); END`); err != nil {
+		t.Fatal(err)
+	}
+	r := h.submit(h.commit(map[string]string{".ciproxy.yaml": fastManifest}), "fast", "main")
+	if run := h.finished(r); run.State != wire.RunPassed {
+		t.Fatalf("run: %s", run.State)
+	}
+	if at := h.attempts(r); len(at) != 1 || at[0].ExternalID != "mock-1" || gha.Vendor().Builds() != 1 {
+		t.Fatalf("attempts %+v, builds %d", at, gha.Vendor().Builds())
+	}
+}
+
+// pollNoTimes hides the vendor's timestamps.
+type pollNoTimes struct{ *mock.Provider }
+
+func (p *pollNoTimes) Poll(ctx context.Context, hd provider.Handle) (provider.Progress, error) {
+	pr, err := p.Provider.Poll(ctx, hd)
+	pr.StartedAt, pr.FinishedAt = time.Time{}, time.Time{}
+	return pr, err
+}
+
+// Without vendor timestamps the wall time runs from the stored started_at to
+// now (§4.4): never billed as zero.
+func TestHub_BillsWallTimeWithoutVendorTimestamps(t *testing.T) {
+	h := newHarness(t)
+	gha := h.hosted("gha", 50, linux, metered(10000, 10, true))
+	gha.Vendor().SetDefault(mock.Script{Duration: 20 * time.Minute})
+	h.provs[0] = &pollNoTimes{gha}
+	h.start()
+	r := h.submit(h.commit(map[string]string{".ciproxy.yaml": fastManifest}), "fast", "main")
+	h.until("finished", time.Second, func() bool { return h.run(r).State != wire.RunActive })
+	at := h.attempts(r)[0]
+	// Detection lags the vendor's end by at most one poll interval (30s).
+	if at.BilledMin < 200 || at.BilledMin > 210 || at.StartedAt.IsZero() {
+		t.Fatalf("billed %.0f for a 20-minute job at weight 10 (started %v, finished %v)", at.BilledMin, at.StartedAt, at.FinishedAt)
+	}
+	if q := h.quotaRow("gha"); q.UsedMin != at.BilledMin {
+		t.Fatalf("ledger used %.0f, billed %.0f", q.UsedMin, at.BilledMin)
+	}
+}
+
+// A provider that stays eligible but busy never times a leg out; only a leg
+// no provider can take does (§4.2).
+func TestHub_BusyEligibleProviderNeverTimesOut(t *testing.T) {
+	h := newHarness(t)
+	gha := h.hosted("gha", 50, linux, maxConcurrent(1))
+	gha.Vendor().SetDefault(mock.Script{Duration: 20 * time.Minute})
+	h.start()
+	h.commit(map[string]string{".ciproxy.yaml": fastManifest})
+	var runs []string
+	for i := range 3 { // the third waits 40 minutes, past the 30-minute queue_timeout
+		runs = append(runs, h.submit(h.commit(map[string]string{"n": strconv.Itoa(i)}), "fast", "b"+strconv.Itoa(i)))
+	}
+	for _, r := range runs {
+		if run := h.finished(r); run.State != wire.RunPassed {
+			t.Fatalf("run %s: %s (%s)", r, run.State, run.Legs[0].Reason)
+		}
 	}
 }

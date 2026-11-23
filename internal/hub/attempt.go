@@ -42,13 +42,9 @@ type runner struct {
 }
 
 func (h *Hub) runAttempt(ctx context.Context, d store.AttemptDetail, fresh bool) {
-	p := h.providers[d.Attempt.ProviderID]
-	if p == nil {
-		h.logf("hub: attempt %s: provider %s is not configured; left live", d.Attempt.ID, d.Attempt.ProviderID)
-		return
-	}
+	p := h.providers[d.Attempt.ProviderID] // startAttempt checked it is configured
 	os, arch, _ := strings.Cut(d.Attempt.Platform, "/")
-	r := &runner{h: h, p: p, info: p.Info(), d: d, req: provider.DispatchRequest{
+	r := &runner{h: h, p: p, info: h.infos[d.Attempt.ProviderID], d: d, req: provider.DispatchRequest{
 		AttemptID: d.Attempt.ID, RunID: d.Run.ID, Project: d.Run.Project, Job: d.Leg.JobSpec,
 		Platform: provider.Platform{OS: os, Arch: arch}, Commit: d.Run.CommitSHA,
 		CreatedAt: d.Attempt.CreatedAt, Timeout: jobTimeout(d.Leg.JobSpec),
@@ -111,6 +107,7 @@ func (r *runner) dispatch(ctx context.Context) (provider.Handle, bool) {
 		return hd, false
 	}
 	r.h.logf("hub: attempt %s: ambiguous dispatch: %s", r.req.AttemptID, r.h.scrubText(err.Error()))
+	r.h.recordFailure(ctx, r.d.Attempt.ProviderID, err, false)
 	return r.reconcile(ctx)
 }
 
@@ -136,11 +133,13 @@ func (r *runner) adopt(ctx context.Context, hd provider.Handle) (provider.Handle
 	return provider.Handle{ExternalID: a.ExternalID, URL: a.ExternalURL, Data: a.HandleData}, true
 }
 
-// reconcile applies the one rule of §3.3: exactly one candidate is adopted,
-// none after the window is a transient infra_error, several or
-// ErrUnsupported is unknown. It never dispatches.
+// reconcile applies the one rule of §3.3: exactly one candidate is adopted;
+// none after the window is a transient infra_error, but only if some
+// Reconcile call answered (none is an observation); several, ErrUnsupported
+// or a window with no answer at all is unknown. It never dispatches.
 func (r *runner) reconcile(ctx context.Context) (provider.Handle, bool) {
 	start, wait := r.h.clock.Now(), reconcileFirst
+	observed := false
 	for {
 		hs, err := r.p.Reconcile(ctx, r.req)
 		switch {
@@ -156,6 +155,7 @@ func (r *runner) reconcile(ctx context.Context) (provider.Handle, bool) {
 			if err != nil {
 				break
 			}
+			observed = true
 			switch len(hs) {
 			case 0:
 			case 1:
@@ -169,6 +169,10 @@ func (r *runner) reconcile(ctx context.Context) (provider.Handle, bool) {
 					ErrMsg: r.h.scrubText(fmt.Sprintf("%d candidate builds: %s", len(hs), strings.Join(ids, ", ")))})
 				return provider.Handle{}, false
 			}
+		}
+		if r.h.clock.Now().Sub(start) >= reconcileFor && !observed {
+			r.finalize(ctx, store.Finalize{State: wire.AttemptUnknown, ErrMsg: "no reconcile answered within the window: dispatch outcome unknown"})
+			return provider.Handle{}, false
 		}
 		if r.h.clock.Now().Sub(start) >= reconcileFor {
 			msg := "no build found within the reconcile window"
@@ -184,41 +188,14 @@ func (r *runner) reconcile(ctx context.Context) (provider.Handle, bool) {
 }
 
 // dropForeign removes candidates whose ExternalID another attempt owns (§3.3).
-//
-// INTERIM (U1.8): the store has no lookup of attempts by external_id, so the
-// owners are collected from the live attempts of the provider and from every
-// attempt of the runs that were active at or after this attempt's creation
-// (a build created inside the window belongs to such a run), among the newest
-// ownerScanRuns runs. The exact read is a store addition requested from the
-// orchestrator.
 func (r *runner) dropForeign(ctx context.Context, hs []provider.Handle) ([]provider.Handle, error) {
-	owner := map[string]string{}
-	pid := r.d.Attempt.ProviderID
-	live, err := r.h.db.LiveAttempts(ctx, pid)
+	ids := make([]string, len(hs))
+	for i, c := range hs {
+		ids[i] = c.ExternalID
+	}
+	owner, err := r.h.db.ExternalIDOwners(ctx, r.d.Attempt.ProviderID, ids)
 	if err != nil {
 		return nil, err
-	}
-	for _, d := range live {
-		owner[d.Attempt.ExternalID] = d.Attempt.ID
-	}
-	runs, err := r.h.db.ListRuns(ctx, ownerScanRuns)
-	if err != nil {
-		return nil, err
-	}
-	since := r.req.CreatedAt.Add(-time.Minute)
-	for _, run := range runs {
-		if run.State != wire.RunActive && run.FinishedAt.Before(since) {
-			continue
-		}
-		rd, err := r.h.db.GetRun(ctx, run.ID)
-		if err != nil {
-			return nil, err
-		}
-		for _, a := range rd.Attempts {
-			if a.ProviderID == pid && a.ExternalID != "" {
-				owner[a.ExternalID] = a.ID
-			}
-		}
 	}
 	var out []provider.Handle
 	for _, c := range hs {
@@ -228,8 +205,6 @@ func (r *runner) dropForeign(ctx context.Context, hs []provider.Handle) ([]provi
 	}
 	return out, nil
 }
-
-const ownerScanRuns = 500
 
 // poll polls until the vendor run is terminal (§3.1 steps 2–4). ok = false:
 // the hub is stopping, or the attempt was finalized meanwhile (lost, a worker
@@ -277,7 +252,9 @@ func (r *runner) poll(ctx context.Context, hd provider.Handle) (provider.Progres
 			_ = r.h.db.RecordProviderSuccess(ctx, a.ProviderID, now)
 		}
 		if prog.Phase != provider.PhaseQueued && startedAt.IsZero() {
-			startedAt = firstNonZero(prog.StartedAt, now)
+			if startedAt = prog.StartedAt; startedAt.IsZero() {
+				startedAt = now
+			}
 			r.h.commit("mark started "+id, r.h.db.MarkStarted(ctx, id, startedAt, now))
 		}
 		if prog.ObservedCommit != "" && prog.ObservedCommit != r.req.Commit && !mismatch {
@@ -309,21 +286,15 @@ func terminal(p provider.Phase) bool {
 	return false
 }
 
-func firstNonZero(ts ...time.Time) time.Time {
-	for _, t := range ts {
-		if !t.IsZero() {
-			return t
-		}
-	}
-	return time.Time{}
-}
-
 // finish fetches logs and artifacts from the same handle, resolves the
 // outcome and finalizes (§3.1 step 5). A failed download never re-runs the
 // job (I5): after fetchTries the attempt keeps its outcome, incomplete.
 func (r *runner) finish(ctx context.Context, hd provider.Handle, prog provider.Progress, mismatch bool) {
 	a, live, err := r.reload(ctx)
-	if err != nil || !live {
+	if err != nil {
+		return // logged by reload; the attempt stays live and the scheduler restarts its runner
+	}
+	if !live {
 		return // finalized elsewhere (a worker result): done
 	}
 	complete := true
@@ -339,7 +310,7 @@ func (r *runner) finish(ctx context.Context, hd provider.Handle, prog provider.P
 	if !complete {
 		f.ArtifactsState = wire.ArtifactsIncomplete
 	}
-	r.bill(ctx, &f, prog)
+	r.bill(ctx, &f, prog, a)
 	r.finalize(ctx, f)
 }
 
@@ -477,8 +448,8 @@ func (r *runner) outcome(prog provider.Progress, mismatch bool) store.Finalize {
 	case res != nil && (res.Attempt != r.req.AttemptID || res.ExpectedSHA != commit ||
 		(res.ObservedSHA != "" && res.ObservedSHA != commit)):
 		return set(wire.AttemptInfraError, wire.ErrClassSourceMismatch,
-			fmt.Sprintf("result file names attempt %s, commit %s", res.Attempt, firstNonEmpty(res.ObservedSHA, res.ExpectedSHA)))
-	case prog.Phase == provider.PhasePassed:
+			fmt.Sprintf("result file names attempt %s, expected %s, observed %s", res.Attempt, res.ExpectedSHA, res.ObservedSHA))
+	case prog.Phase == provider.PhasePassed && (res == nil || res.Outcome == wire.OutcomePassed):
 		exit(0)
 		return set(wire.AttemptPassed, "", "")
 	case !r.info.ResultFile: // a mapped workflow has no file: failed reports its code, else 1
@@ -489,40 +460,34 @@ func (r *runner) outcome(prog provider.Progress, mismatch bool) store.Finalize {
 		return set(wire.AttemptFailed, "", prog.Detail)
 	case res == nil:
 		return set(wire.AttemptInfraError, wire.ErrClassSetup, "vendor failed with no result file: checkout or install broke")
-	case res.Outcome == wire.OutcomeFailed || res.Outcome == wire.OutcomeTimeout:
+	case res.Outcome == wire.OutcomeFailed || res.Outcome == wire.OutcomeTimeout: // even under a vendor green
 		exit(res.ExitCode)
 		return set(wire.AttemptFailed, "", string(res.Outcome))
 	case res.Outcome == wire.OutcomeSHAMismatch:
 		return set(wire.AttemptInfraError, wire.ErrClassSourceMismatch, "result file: sha_mismatch")
-	default: // the job passed and a later vendor step failed
+	default: // the vendor failed after the job reported passed
 		return set(wire.AttemptInfraError, wire.ErrClassSetup, "vendor failed after the job reported "+string(res.Outcome))
 	}
 }
 
-func firstNonEmpty(s ...string) string {
-	for _, v := range s {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
-// bill sets billed minutes, the bill period and the cache conditions the hub
-// owns (§4.4, §4.5).
-func (r *runner) bill(ctx context.Context, f *store.Finalize, prog provider.Progress) {
+// bill sets billed minutes and the cache conditions the hub owns (§4.4,
+// §4.5). With no vendor timestamps the wall time runs from the stored
+// started_at (else created_at) to now.
+func (r *runner) bill(ctx context.Context, f *store.Finalize, prog provider.Progress, a store.Attempt) {
 	now := r.h.clock.Now()
 	pid := r.d.Attempt.ProviderID
 	c := r.h.pcfg[pid]
 	if c != nil && c.Quota != nil {
-		p := r.h.quotaPeriod(c, now)
-		f.BillPeriod = &p
-		w := weightOf(c, r.req.Platform.OS, r.req.Platform.Arch)
-		wall := prog.FinishedAt.Sub(prog.StartedAt)
-		if prog.StartedAt.IsZero() || prog.FinishedAt.IsZero() {
-			wall = 0
+		start, end := prog.StartedAt, prog.FinishedAt
+		if start.IsZero() {
+			if start = a.StartedAt; start.IsZero() {
+				start = a.CreatedAt
+			}
 		}
-		f.BilledMin = quota.Billed(wall, w)
+		if end.IsZero() {
+			end = now
+		}
+		f.BilledMin = quota.Billed(end.Sub(start), weightOf(c, r.req.Platform.OS, r.req.Platform.Arch))
 	}
 	if prog.BilledMinutes != nil {
 		f.BilledMin = *prog.BilledMinutes
@@ -551,7 +516,13 @@ func (r *runner) bill(ctx context.Context, f *store.Finalize, prog provider.Prog
 
 // finalize commits the terminal state. ErrStale means the attempt was already
 // finalized (a worker result, a lease expiry, a race with cancel): done.
+// Every path bills into the period containing now on a metered provider, so
+// the estimate an unknown attempt is charged reaches the ledger (§3.3, §4.4).
 func (r *runner) finalize(ctx context.Context, f store.Finalize) {
 	f.AttemptID, f.Now = r.req.AttemptID, r.h.clock.Now()
+	if c := r.h.pcfg[r.d.Attempt.ProviderID]; c != nil && c.Quota != nil {
+		p := r.h.quotaPeriod(c, f.Now)
+		f.BillPeriod = &p
+	}
 	r.h.commit("finalize "+f.AttemptID, r.h.db.FinalizeAttempt(ctx, f))
 }

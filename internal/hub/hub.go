@@ -77,6 +77,7 @@ type Hub struct {
 	logf      func(string, ...any)
 	red       *scrub.Redactor
 	providers map[string]provider.Provider
+	infos     map[string]provider.Info    // cached at New: the scheduler never calls an adapter (I2)
 	order     []string                    // provider IDs in Options order
 	pcfg      map[string]*config.Provider // config entry by ID; nil when absent
 
@@ -117,7 +118,7 @@ func New(opt Options) (*Hub, error) {
 	}
 	h := &Hub{
 		opt: opt, cfg: opt.Config, db: opt.DB, files: opt.Files, clock: opt.Clock, logf: opt.Logf, red: red,
-		providers: map[string]provider.Provider{}, pcfg: map[string]*config.Provider{},
+		providers: map[string]provider.Provider{}, infos: map[string]provider.Info{}, pcfg: map[string]*config.Provider{},
 		wake: make(chan struct{}, 1), probeWake: make(chan struct{}, 1), srcWake: make(chan struct{}, 1),
 		changed: make(chan struct{}), projLocks: map[string]*sync.Mutex{}, running: map[string]bool{},
 	}
@@ -125,11 +126,12 @@ func New(opt Options) (*Hub, error) {
 		h.pcfg[opt.Config.Providers[i].ID] = &opt.Config.Providers[i]
 	}
 	for _, p := range opt.Providers {
-		id := p.Info().ID
+		info := p.Info()
+		id := info.ID
 		if h.providers[id] != nil {
 			return nil, fmt.Errorf("hub: provider %q given twice", id)
 		}
-		h.providers[id] = p
+		h.providers[id], h.infos[id] = p, info
 		h.order = append(h.order, id)
 	}
 	h.ctx, h.cancel = context.WithCancel(context.Background())
@@ -150,7 +152,7 @@ func (h *Hub) Start() error {
 		h.ids.seed(runs[0].ID)
 	}
 	for _, id := range h.order {
-		if c := h.pcfg[id]; c != nil && !isWorker(h.providers[id]) {
+		if c := h.pcfg[id]; c != nil && !isWorkerInfo(h.infos[id]) {
 			b, _ := json.Marshal(seedStatus(c))
 			if err := h.db.SeedProviderStatus(ctx, id, b); err != nil {
 				return err
@@ -166,6 +168,9 @@ func (h *Hub) Start() error {
 		return err
 	}
 	for _, d := range live {
+		if h.providers[d.Attempt.ProviderID] == nil {
+			h.logf("hub: attempt %s: provider %s is not configured; left live", d.Attempt.ID, d.Attempt.ProviderID)
+		}
 		h.startAttempt(d, false)
 	}
 	for _, loop := range []func(context.Context){h.probeLoop, h.schedule, h.sourceSweep, h.janitor} {
@@ -220,21 +225,33 @@ func (h *Hub) sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// startAttempt starts the attempt's goroutine unless it already has one.
+// attemptRestartPause is how long a runner that stopped on an error keeps
+// its attempt before the scheduler may restart it: no tight retry loop.
+const attemptRestartPause = 5 * time.Second
+
+// startAttempt starts the attempt's goroutine unless it already has one; the
+// scheduler calls it for every live attempt of a configured provider, so an
+// attempt whose runner stopped on an error is resumed (never redispatched).
 // fresh: the scheduler just claimed it, so nothing was sent to the vendor yet.
 func (h *Hub) startAttempt(d store.AttemptDetail, fresh bool) {
 	id := d.Attempt.ID
 	h.attMu.Lock()
 	defer h.attMu.Unlock()
-	if h.running[id] {
+	if h.running[id] || h.providers[d.Attempt.ProviderID] == nil {
 		return
 	}
 	h.running[id] = true
 	h.wg.Add(1)
 	go func() {
 		defer h.wg.Done()
-		defer func() { h.attMu.Lock(); delete(h.running, id); h.attMu.Unlock() }()
 		h.runAttempt(h.ctx, d, fresh)
+		if a, err := h.db.GetAttempt(h.ctx, id); h.ctx.Err() == nil && (err != nil || a.Attempt.Live()) {
+			h.sleep(h.ctx, attemptRestartPause) // stopped on an error: hand it back to the scheduler later
+		}
+		h.attMu.Lock()
+		delete(h.running, id)
+		h.attMu.Unlock()
+		signal(h.wake)
 	}()
 }
 
@@ -246,10 +263,6 @@ func (h *Hub) scrubText(s string) string {
 }
 
 func (h *Hub) newID() string { return h.ids.next(h.clock.Now()) }
-
-// isWorker: a provider that receives its source as a bundle is worker-backed
-// (capacity from the workers row); the hub tells providers apart by Info only.
-func isWorker(p provider.Provider) bool { return isWorkerInfo(p.Info()) }
 
 // seedStatus is a hosted provider's Status built from config (§4.3): the
 // platforms named by runner and workflow maps, and the mapped jobs.
@@ -283,7 +296,7 @@ func (h *Hub) probeLoop(ctx context.Context) {
 	probeAll := func() time.Time {
 		var wg sync.WaitGroup
 		for _, id := range h.order {
-			if p := h.providers[id]; !isWorker(p) {
+			if p := h.providers[id]; !isWorkerInfo(h.infos[id]) {
 				wg.Add(1)
 				go func() { defer wg.Done(); _ = h.probe(ctx, p) }()
 			}

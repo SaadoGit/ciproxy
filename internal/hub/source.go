@@ -223,6 +223,13 @@ func (h *Hub) readSource(ctx context.Context, run store.Run) (store.SourceReady,
 	if err != nil {
 		return none, err, nil
 	}
+	for _, j := range jobs {
+		for _, name := range j.Secrets {
+			if _, ok := h.cfg.Secrets[name]; !ok {
+				return none, fmt.Errorf("jobs.%s.secrets: %q is not defined in the hub config", j.Name, name), nil
+			}
+		}
+	}
 	tree, err := gitx.TreeHash(ctx, repo, commit, nil, nil)
 	if err != nil {
 		return none, nil, err

@@ -68,6 +68,7 @@ func (h *Hub) pass(ctx context.Context, arms map[string]leaseArm) time.Time {
 	}
 	seen := map[string]bool{}
 	for _, d := range live {
+		h.startAttempt(d, false) // no-op unless its runner stopped on an error
 		a := d.Attempt
 		if a.LeaseExpiresAt.IsZero() {
 			continue
@@ -101,13 +102,17 @@ func (h *Hub) pass(ctx context.Context, arms map[string]leaseArm) time.Time {
 	qt := h.cfg.Routing.QueueTimeout.Std()
 	for _, ld := range legs {
 		l := ld.Leg
-		if expiry := l.RunnableAt.Add(qt); now.Before(expiry) {
-			soon(expiry)
-		} else {
-			h.commit("queue timeout "+l.ID, h.db.ExpireQueuedLeg(ctx, l.ID, l.RunnableAt, now))
+		dec := h.rank(ctx, v, ld, now)
+		// queue_timeout counts only while no provider passes the filters; a
+		// busy eligible provider means keep waiting (§4.2).
+		if len(dec.Order) == 0 {
+			if expiry := l.RunnableAt.Add(qt); now.Before(expiry) {
+				soon(expiry)
+			} else {
+				h.commit("queue timeout "+l.ID, h.db.ExpireQueuedLeg(ctx, l.ID, l.RunnableAt, now))
+			}
 			continue
 		}
-		dec := h.rank(ctx, v, ld, now)
 		switch dec.Action {
 		case router.Claim:
 			h.claim(ctx, v, ld, dec, now)
@@ -122,6 +127,10 @@ func (h *Hub) pass(ctx context.Context, arms map[string]leaseArm) time.Time {
 	for _, p := range v.ps {
 		if p.health.CooldownUntil.After(now) {
 			soon(p.health.CooldownUntil)
+		}
+		// A worker that stops syncing leaves the candidates with no event.
+		if w := p.worker; w != nil && w.LastSeenAt.Add(router.WorkerFreshness).After(now) {
+			soon(w.LastSeenAt.Add(router.WorkerFreshness).Add(time.Second))
 		}
 	}
 	return next
@@ -179,7 +188,7 @@ func (h *Hub) loadView(ctx context.Context, now time.Time) (*view, error) {
 	}
 	v := &view{byID: map[string]*pview{}, est: map[[3]string]estBasis{}}
 	for _, id := range h.order {
-		p := &pview{id: id, info: h.providers[id].Info(), cfg: h.pcfg[id], live: counts[id],
+		p := &pview{id: id, info: h.infos[id], cfg: h.pcfg[id], live: counts[id],
 			health: store.ProviderHealth{ProviderID: id, Healthy: true}}
 		for _, r := range health {
 			if r.ProviderID == id {

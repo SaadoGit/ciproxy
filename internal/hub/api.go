@@ -356,8 +356,10 @@ func (h *Hub) handleArtifact(w http.ResponseWriter, r *http.Request) error {
 	}
 	defer f.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
-	_, err = io.Copy(w, f)
-	return err
+	if _, err := io.Copy(w, f); err != nil && r.Context().Err() == nil {
+		h.logf("hub: artifact %s/%s: %v", id, rel, err) // the body has started: no error body after it (§5.1)
+	}
+	return nil
 }
 
 func (h *Hub) handleStatus(w http.ResponseWriter, r *http.Request) error {
@@ -413,20 +415,20 @@ func (h *Hub) handleProbe(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	_ = h.probe(r.Context(), p)
-	return h.providerReply(w, r.Context(), p.Info().ID)
+	return h.providerReply(w, r.Context(), r.PathValue("id"))
 }
 
 // handleUsage is `providers --set-used ID=MIN` (§4.4).
 func (h *Hub) handleUsage(w http.ResponseWriter, r *http.Request) error {
-	p, err := h.knownProvider(r)
-	if err != nil {
+	if _, err := h.knownProvider(r); err != nil {
 		return err
 	}
 	var in wire.UsageAdjust
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	id, c := p.Info().ID, h.pcfg[p.Info().ID]
+	id := r.PathValue("id")
+	c := h.pcfg[id]
 	if c == nil || c.Quota == nil || in.UsedMin < 0 {
 		return errorf(http.StatusBadRequest, wire.CodeInvalid, "provider %s is unmetered, or used_min is negative", id)
 	}

@@ -322,6 +322,21 @@ func TestHub_ResultFileRefinesOutcome(t *testing.T) {
 			result: func(*harness, string, string) *wire.Result { return nil }, state: wire.AttemptInfraError, class: wire.ErrClassSetup, attempt: 1},
 		{name: "file names another attempt", result: func(h *harness, c, a string) *wire.Result { return ok(h, c, "someone-else") },
 			state: wire.AttemptInfraError, class: wire.ErrClassSourceMismatch, attempt: 1},
+		{name: "vendor green, file failed", result: func(h *harness, c, a string) *wire.Result {
+			r := ok(h, c, a)
+			r.Outcome, r.ExitCode = wire.OutcomeFailed, 3
+			return r
+		}, state: wire.AttemptFailed, exit: 3, attempt: 1},
+		{name: "vendor green, file timeout", result: func(h *harness, c, a string) *wire.Result {
+			r := ok(h, c, a)
+			r.Outcome, r.ExitCode = wire.OutcomeTimeout, 124
+			return r
+		}, state: wire.AttemptFailed, exit: 124, attempt: 1},
+		{name: "vendor green, file sha_mismatch", result: func(h *harness, c, a string) *wire.Result {
+			r := ok(h, c, a)
+			r.Outcome, r.ExitCode = wire.OutcomeSHAMismatch, 86
+			return r
+		}, state: wire.AttemptInfraError, class: wire.ErrClassSourceMismatch, attempt: 1},
 		{name: "vendor builds another commit", script: mock.Script{Duration: time.Hour, ObservedCommit: strings.Repeat("e", 40)},
 			result: ok, state: wire.AttemptInfraError, class: wire.ErrClassSourceMismatch, attempt: 1},
 	}
@@ -344,6 +359,10 @@ func TestHub_ResultFileRefinesOutcome(t *testing.T) {
 			}
 			if c.exit != 0 && (at[0].ExitCode == nil || *at[0].ExitCode != c.exit) {
 				t.Fatalf("exit code %v, want %d", at[0].ExitCode, c.exit)
+			}
+			d, _ := h.db.GetRun(context.Background(), r)
+			if _, hit, _ := h.db.LookupCache(context.Background(), "example-app", "fast", d.Legs[0].InputHash, h.clock.Now()); hit != (c.state == wire.AttemptPassed) {
+				t.Fatalf("cache entry %v for a %s attempt", hit, c.state)
 			}
 			var arts artifactList
 			h.call("GET", "/v1/runs/"+r+"/legs/fast/artifacts", nil, &arts)
@@ -440,5 +459,70 @@ func TestIDs_StrictlyIncreasing(t *testing.T) {
 	}
 	if bump("0z") != "10" {
 		t.Fatalf("carry: %q", bump("0z"))
+	}
+}
+
+// A job naming a secret the hub config does not define is a manifest error,
+// not a job routed somewhere.
+func TestSource_UndefinedSecretIsManifestError(t *testing.T) {
+	h := newHarness(t)
+	h.hosted("gha", 50, linux)
+	h.start()
+	m := strings.Replace(fastManifest, "    run:", "    secrets: [NUGET_KEY]\n    run:", 1)
+	r := h.submit(h.commit(map[string]string{".ciproxy.yaml": m}), "fast", "main")
+	if run := h.run(r); run.State != wire.RunErrored || !strings.HasPrefix(run.Error, wire.RunErrorManifest) ||
+		!strings.Contains(run.Error, "NUGET_KEY") || len(run.Legs) != 0 {
+		t.Fatalf("run %s %q with %d legs", run.State, run.Error, len(run.Legs))
+	}
+}
+
+// The janitor removes files by retention age only: a retried leg's first
+// attempt keeps its log while young; an old file goes, unless a live cache
+// entry serves its attempt; files of attempts with no row go when old.
+func TestJanitor_SweepsByRetentionOnly(t *testing.T) {
+	h := newHarness(t)
+	a := h.hosted("a", 100, linux)
+	h.hosted("b", 50, linux)
+	a.Vendor().SetDefault(mock.Script{Phase: provider.PhaseInfraError, Log: []byte("first try\n")})
+	h.start()
+	r := h.submit(h.commit(map[string]string{".ciproxy.yaml": fastManifest}), "fast", "main")
+	h.finished(r)
+	at := h.attempts(r)
+	if len(at) != 2 {
+		t.Fatalf("attempts %+v", at)
+	}
+	first, second := at[0].ID, at[1].ID // second passed and is cached
+	logs, arts := filepath.Join(h.home, "logs"), filepath.Join(h.home, "artifacts")
+	for _, id := range []string{"gone-attempt"} {
+		if err := os.WriteFile(filepath.Join(logs, id+".log"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(arts, id), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	age := func(path string, d time.Duration) {
+		if err := os.Chtimes(path, h.clock.Now().Add(-d), h.clock.Now().Add(-d)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exists := func(path string) bool { _, err := os.Stat(path); return err == nil }
+	now := func(d time.Duration) { age(filepath.Join(logs, first+".log"), d) }
+
+	now(2 * time.Hour)                                       // young, unreferenced by the leg (a retry replaced it)
+	age(filepath.Join(logs, second+".log"), 20*24*time.Hour) // old, but the live cache entry serves it
+	age(filepath.Join(logs, "gone-attempt.log"), 20*24*time.Hour)
+	age(filepath.Join(arts, "gone-attempt"), 20*24*time.Hour)
+	h.hub.sweep(context.Background())
+	if !exists(filepath.Join(logs, first+".log")) || !exists(filepath.Join(logs, second+".log")) {
+		t.Fatal("a young log, or one a live cache entry serves, was swept")
+	}
+	if exists(filepath.Join(logs, "gone-attempt.log")) || exists(filepath.Join(arts, "gone-attempt")) {
+		t.Fatal("old files of an attempt with no row were kept")
+	}
+	now(15 * 24 * time.Hour) // past retention.logs
+	h.hub.sweep(context.Background())
+	if exists(filepath.Join(logs, first+".log")) {
+		t.Fatal("a log past retention.logs was kept")
 	}
 }
