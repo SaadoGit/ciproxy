@@ -1,0 +1,279 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/ciproxy/ciproxy/internal/manifest"
+)
+
+// ErrExternalReserved is returned (wrapped) for `type: external`.
+var ErrExternalReserved = errors.New("external providers arrive in v0.2")
+
+var (
+	nameRE    = regexp.MustCompile(`^[a-z0-9-]+$`)             // provider ids, project names
+	envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`) // secret names become job environment variables
+	osArchRE  = regexp.MustCompile(`^[a-z0-9]+/[a-z0-9]+$`)
+	osKeyRE   = regexp.MustCompile(`^[a-z0-9]+(/[a-z0-9]+)?$`)
+)
+
+type problems []error
+
+func (p *problems) add(format string, a ...any) { *p = append(*p, fmt.Errorf(format, a...)) }
+
+// Validate checks the config without touching the filesystem or any secret.
+// Every problem found is reported, joined. See ValidateSecrets for values.
+func (c *Config) Validate() error {
+	var p problems
+	p.hub(c.Hub, c.Client)
+	p.tuning(c)
+	p.secrets(c.Secrets)
+	ids := p.providers(c.Providers)
+	p.projects(c.Projects, ids)
+	p.worker(c.Worker)
+	return errors.Join(p...)
+}
+
+func (p *problems) ref(field, ref string, required bool) {
+	switch {
+	case ref == "":
+		if required {
+			p.add("%s: required", field)
+		}
+	case checkRefSyntax(ref) != nil:
+		p.add("%s: %v", field, errBadRef)
+	}
+}
+
+func (p *problems) trust(field string, t manifest.TrustLevel) {
+	if TrustRank(t) == 0 {
+		p.add("%s: unknown trust %q, want hosted-ci, private-vm or local", field, string(t))
+	}
+}
+
+func (p *problems) hubURL(field, raw string) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		p.add("%s: want an http:// or https:// URL", field)
+	}
+}
+
+// isLoopback reports whether a host:port listen address binds loopback only.
+// An empty host (":7878") binds every interface.
+func isLoopback(listen string) (bool, error) {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return false, err
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 0 || n > 65535 {
+		return false, fmt.Errorf("invalid port %q", port)
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true, nil
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.Unmap().IsLoopback(), nil
+}
+
+func (p *problems) hub(h Hub, cl Client) {
+	p.hubURL("client.hub", cl.Hub)
+	p.ref("client.token", cl.Token, false)
+	loop, err := isLoopback(h.Listen)
+	if err != nil {
+		p.add("hub.listen: %v", err)
+	}
+	if (h.TLS.Cert == "") != (h.TLS.Key == "") {
+		p.add("hub.tls: cert and key must be set together")
+	}
+	if err == nil && !loop && !h.InsecureListen && (h.TLS.Cert == "" || h.TLS.Key == "") {
+		p.add("hub.listen: non-loopback address needs hub.tls.cert and hub.tls.key, or insecure_listen: true")
+	}
+	seen := map[string]bool{}
+	for i, c := range h.Clients {
+		f := fmt.Sprintf("hub.clients[%d]", i)
+		if c.Name == "" {
+			p.add("%s.name: required", f)
+		} else if seen[c.Name] {
+			p.add("%s.name: duplicate %q", f, c.Name)
+		}
+		seen[c.Name] = true
+		p.ref(f+".token", c.Token, true)
+	}
+}
+
+func (p *problems) tuning(c *Config) {
+	if t := c.Routing.SpillThreshold; t <= 0 || t > 1 {
+		p.add("routing.spill_threshold: must be in (0, 1]")
+	}
+	if c.Routing.QueueTimeout <= 0 {
+		p.add("routing.queue_timeout: must be positive")
+	}
+	for name, d := range map[string]Duration{"logs": c.Retention.Logs, "artifacts": c.Retention.Artifacts, "runs": c.Retention.Runs, "cache": c.Retention.Cache} {
+		if d <= 0 {
+			p.add("retention.%s: must be positive", name)
+		}
+	}
+	if c.Limits.BundleMaxMB <= 0 || c.Limits.ArtifactMaxMB <= 0 {
+		p.add("limits: bundle_max_mb and artifact_max_mb must be positive")
+	}
+}
+
+func (p *problems) secrets(m map[string]Secret) {
+	for _, n := range sortedKeys(m) {
+		if !envNameRE.MatchString(n) {
+			p.add("secrets.%s: name must be a valid environment variable name", n)
+		}
+		p.ref("secrets."+n+".source", m[n].Source, true)
+		p.trust("secrets."+n+".min_trust", m[n].MinTrust)
+	}
+}
+
+// providers validates every provider and returns the set of ids.
+func (p *problems) providers(list []Provider) map[string]bool {
+	ids := map[string]bool{}
+	for i, pr := range list {
+		f := fmt.Sprintf("providers[%d]", i)
+		if pr.ID == "" {
+			p.add("%s.id: required", f)
+			continue
+		}
+		f = fmt.Sprintf("providers[%s]", pr.ID)
+		switch {
+		case !nameRE.MatchString(pr.ID):
+			p.add("%s.id: want lowercase letters, digits and '-'", f)
+		case ids[pr.ID]:
+			p.add("%s.id: duplicate provider id", f)
+		}
+		ids[pr.ID] = true
+		switch pr.Type {
+		case "external":
+			p.add("%s.type: %w", f, ErrExternalReserved)
+		case TypeWorker:
+			p.trust(f+".trust", pr.Trust) // a worker never self-reports it: required here
+			p.ref(f+".token", pr.Token, true)
+		case TypeGitHubActions, TypeXcodeCloud, TypeCodemagic:
+			if pr.Trust != "" && pr.Trust != manifest.TrustHostedCI {
+				p.add("%s.trust: hosted provider type %s is capped at hosted-ci, got %q", f, pr.Type, string(pr.Trust))
+			}
+			p.hosted(f, pr)
+		default:
+			p.add("%s.type: unknown type %q, want worker, github-actions, xcode-cloud or codemagic", f, pr.Type)
+		}
+	}
+	return ids
+}
+
+func (p *problems) hosted(f string, pr Provider) {
+	switch pr.Type {
+	case TypeGitHubActions:
+		p.ref(f+".token", pr.Token, true)
+		if pr.MaxConcurrent < 1 {
+			p.add("%s.max_concurrent: must be at least 1", f)
+		}
+		for _, k := range sortedKeys(pr.Projects) {
+			g := pr.Projects[k]
+			if g.Repo == "" || g.Workflow == "" || g.DefaultBranch == "" {
+				p.add("%s.projects.%s: repo, workflow and default_branch are required", f, k)
+			}
+		}
+		for _, k := range sortedKeys(pr.Runners) {
+			if !osArchRE.MatchString(k) || pr.Runners[k] == "" {
+				p.add("%s.runners.%s: want \"os/arch\": label", f, k)
+			}
+		}
+	case TypeXcodeCloud:
+		p.ref(f+".key_id", pr.KeyID, true)
+		p.ref(f+".issuer_id", pr.IssuerID, true)
+		p.ref(f+".private_key", pr.PrivateKey, true)
+		if pr.RefSyncTimeout <= 0 {
+			p.add("%s.ref_sync_timeout: must be positive", f)
+		}
+		for _, k := range sortedKeys(pr.Workflows) {
+			if proj, job, ok := strings.Cut(k, "/"); !ok || !nameRE.MatchString(proj) || job == "" || strings.Contains(job, "/") {
+				p.add("%s.workflows.%s: key must be project/job", f, k)
+			}
+			if pr.Workflows[k].ID == "" {
+				p.add("%s.workflows.%s.id: required", f, k)
+			}
+		}
+	case TypeCodemagic:
+		p.ref(f+".token", pr.Token, true)
+		for _, k := range sortedKeys(pr.Projects) {
+			g := pr.Projects[k]
+			if g.AppID == "" {
+				p.add("%s.projects.%s.app_id: required", f, k)
+			}
+			for _, wk := range sortedKeys(g.Workflows) {
+				if !osArchRE.MatchString(wk) || g.Workflows[wk] == "" {
+					p.add("%s.projects.%s.workflows.%s: want \"os/arch\": workflow id", f, k, wk)
+				}
+			}
+		}
+	}
+	if q := pr.Quota; q != nil {
+		if q.MonthlyMinutes <= 0 {
+			p.add("%s.quota.monthly_minutes: must be positive", f)
+		}
+		if q.ResetDay < 1 || q.ResetDay > 28 {
+			p.add("%s.quota.reset_day: must be 1-28", f)
+		}
+		for _, k := range sortedKeys(q.Weights) {
+			if !osKeyRE.MatchString(k) || q.Weights[k] < 0 {
+				p.add("%s.quota.weights.%s: want os or os/arch with a non-negative weight", f, k)
+			}
+		}
+	}
+}
+
+func (p *problems) projects(m map[string]Project, ids map[string]bool) {
+	for _, n := range sortedKeys(m) {
+		pr, f := m[n], "projects."+n
+		if !nameRE.MatchString(n) {
+			p.add("%s: project name want lowercase letters, digits and '-'", f)
+		}
+		p.trust(f+".min_trust", pr.MinTrust)
+		p.ref(f+".remote.token", pr.Remote.Token, pr.Remote.URL != "")
+		if pr.Remote.URL == "" && (pr.Remote.Token != "" || pr.Remote.EphemeralRefs) {
+			p.add("%s.remote.url: required when the remote is configured", f)
+		}
+		if cs := pr.CommitStatus.Provider; cs != "" && !ids[cs] {
+			p.add("%s.commit_status.provider: %q is not a configured provider", f, cs)
+		}
+	}
+}
+
+func (p *problems) worker(w *Worker) {
+	if w == nil {
+		return
+	}
+	if w.ID == "" {
+		p.add("worker.id: required")
+	}
+	p.hubURL("worker.hub", w.Hub)
+	p.ref("worker.token", w.Token, true)
+	if w.Slots < 1 {
+		p.add("worker.slots: must be at least 1")
+	}
+	if w.MaxCPU <= 0 || w.MaxCPU > 1 {
+		p.add("worker.max_cpu: must be in (0, 1]")
+	}
+	if w.MinFreeMemMB < 0 {
+		p.add("worker.min_free_mem_mb: must not be negative")
+	}
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
