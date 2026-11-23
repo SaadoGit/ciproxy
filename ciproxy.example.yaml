@@ -1,0 +1,47 @@
+client:                              # read by run, status, cancel, providers
+  hub: http://127.0.0.1:7878         # env CIPROXY_HUB_URL overrides
+  token: env:CIPROXY_TOKEN           # env CIPROXY_TOKEN overrides
+  ca: ""                             # optional PEM for a private hub certificate
+hub:
+  listen: 127.0.0.1:7878             # non-loopback requires tls or insecure_listen: true
+  clients: [{name: dev, token: env:CIPROXY_TOKEN}]
+  tls: {cert: "", key: ""}
+routing: {spill_threshold: 0.85, spill_after: 60s, queue_timeout: 30m}
+retention: {logs: 14d, artifacts: 7d, runs: 90d, cache: 14d}
+limits: {bundle_max_mb: 2048, artifact_max_mb: 500}
+secrets:
+  NUGET_KEY: {source: env:NUGET_KEY, min_trust: local}        # min_trust defaults to local; values under 6 bytes are refused
+projects:
+  example-app:
+    min_trust: hosted-ci             # floor for every job of this project
+    remote:                          # publication credential: contents read/write on this repository only
+      {url: "https://github.com/example-org/example-app.git", token: env:CIPROXY_PUSH_TOKEN, ephemeral_refs: true}
+    commit_status: {provider: gha}   # report ciproxy/<job> through this provider's token
+providers:
+  - {id: mac-1, type: worker, trust: local, priority: 100, token: env:CIPROXY_WORKER_MAC1}
+  - {id: linux-arm-1, type: worker, trust: private-vm, priority: 80, token: env:CIPROXY_WORKER_ARM1}
+  - id: gha
+    type: github-actions
+    priority: 50
+    token: env:GITHUB_DISPATCH_TOKEN # dispatch credential: actions write, statuses write
+    max_concurrent: 4                # default 2
+    projects: {example-app: {repo: example-org/example-app, workflow: ciproxy.yml, default_branch: main}}
+    runners: {linux/amd64: ubuntu-24.04, linux/arm64: ubuntu-24.04-arm, windows/amd64: windows-2025, macos/arm64: macos-15}
+    quota: {monthly_minutes: 2000, reset_day: 1, hard_stop: true, weights: {linux: 1, windows: 2, macos: 10}}
+  - id: xcc
+    type: xcode-cloud
+    priority: 50
+    key_id: env:ASC_KEY_ID
+    issuer_id: env:ASC_ISSUER_ID
+    private_key: file:keys/asc.p8
+    workflows: {example-app/ios: {id: "<ciWorkflow-id>", equivalent: false}}   # mapped provider: serves only these jobs
+    quota: {monthly_minutes: 1500, reset_day: 1, weights: {macos: 1}}
+  - id: cm
+    type: codemagic
+    priority: 50
+    token: env:CODEMAGIC_TOKEN
+    projects: {example-app: {app_id: "<app-id>", workflows: {macos/arm64: ciproxy-macos}}}
+    quota: {monthly_minutes: 500, reset_day: 1, weights: {macos: 1}}
+worker:                              # read by `ciproxy worker` on that machine only
+  {id: mac-1, hub: "https://hub.example.internal:7878", token: env:CIPROXY_WORKER_TOKEN, ca: "",
+   slots: 2, tags: [xcode, docker], work_dir: work, max_cpu: 0.85, min_free_mem_mb: 2048}
