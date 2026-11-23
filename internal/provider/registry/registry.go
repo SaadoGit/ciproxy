@@ -14,6 +14,7 @@ import (
 	"github.com/ciproxy/ciproxy/internal/config"
 	"github.com/ciproxy/ciproxy/internal/fsstore"
 	"github.com/ciproxy/ciproxy/internal/provider"
+	"github.com/ciproxy/ciproxy/internal/provider/codemagic"
 	"github.com/ciproxy/ciproxy/internal/provider/worker"
 	"github.com/ciproxy/ciproxy/internal/store"
 )
@@ -77,8 +78,13 @@ func Build(d Deps) ([]provider.Provider, http.Handler, error) {
 		switch e.Type {
 		case config.TypeWorker:
 			out = append(out, srv.Provider(e))
+		case config.TypeCodemagic:
+			p, err := codemagic.New(e, codemagic.Options{Resolve: cfg.Resolve, Clock: d.Clock, MaxArtifactMB: cfg.Limits.ArtifactMaxMB})
+			if err != nil {
+				return nil, nil, fmt.Errorf("providers[%s]: %w", e.ID, err)
+			}
+			out = append(out, p)
 		default:
-			// github-actions, xcode-cloud and codemagic arrive in M3.
 			return nil, nil, fmt.Errorf("providers[%s]: type %q is not implemented yet", e.ID, e.Type)
 		}
 	}
@@ -86,6 +92,38 @@ func Build(d Deps) ([]provider.Provider, http.Handler, error) {
 		return out, nil, nil
 	}
 	return out, srv.Handler(), nil
+}
+
+// Credentials resolves every credential the hub holds for providers and
+// remotes: worker and hosted provider tokens, the Xcode Cloud key material and
+// each project's publication token. The hub scrubs all of them from every log
+// and stored error text, hosted output included (§6.3).
+func Credentials(cfg *config.Config) ([]string, error) {
+	var out []string
+	add := func(field, ref string) error {
+		if ref == "" {
+			return nil
+		}
+		v, err := cfg.Resolve(ref)
+		if err != nil {
+			return fmt.Errorf("%s: %w", field, err)
+		}
+		out = append(out, v)
+		return nil
+	}
+	for _, e := range cfg.Providers {
+		for field, ref := range map[string]string{"token": e.Token, "key_id": e.KeyID, "issuer_id": e.IssuerID, "private_key": e.PrivateKey} {
+			if err := add(fmt.Sprintf("providers[%s].%s", e.ID, field), ref); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for name, p := range cfg.Projects {
+		if err := add("projects."+name+".remote.token", p.Remote.Token); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // resolveSecret resolves a job secret declared in hub config by name.

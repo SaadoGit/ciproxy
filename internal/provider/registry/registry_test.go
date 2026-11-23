@@ -79,6 +79,27 @@ func TestBuild_RefusesSharedWorkerToken(t *testing.T) {
 	}
 }
 
+func TestBuild_CodemagicAndCredentials(t *testing.T) {
+	d := deps(t, `projects: {example-app: {remote: {url: "https://git.example.com/example-org/example-app.git", token: "env:R"}}}
+providers:
+  - {id: cm, type: codemagic, token: "env:C", projects: {example-app: {app_id: "app-1", workflows: {macos/arm64: ciproxy-macos}}}}
+`, map[string]string{"C": "codemagic-token-1", "R": "remote-push-token"})
+	ps, h, err := Build(d)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if h != nil || len(ps) != 1 || ps[0].Info().Type != "codemagic" {
+		t.Fatalf("providers = %v, handler %v", ps, h)
+	}
+	creds, err := Credentials(d.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(creds, ",") != "codemagic-token-1,remote-push-token" {
+		t.Fatalf("credentials = %d values, want the provider token and the remote token", len(creds))
+	}
+}
+
 func TestBuild_HostedTypesNotYetBuilt(t *testing.T) {
 	d := deps(t, `providers:
   - {id: gha, type: github-actions, token: "env:G", projects: {example-app: {repo: example-org/example-app, workflow: ciproxy.yml, default_branch: main}}}

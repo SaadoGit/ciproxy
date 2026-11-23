@@ -88,15 +88,20 @@ func serveHub(cfg *config.Config, home string, tokens []string, stdout, stderr i
 		}
 	}
 	logf := func(format string, a ...any) { fmt.Fprintf(stderr, format+"\n", a...) }
-	// Hub-held credentials are scrubbed from every log and stored error text;
-	// the registry adds the worker tokens it resolves.
+	// Every hub-held credential (client tokens, provider and worker tokens,
+	// remote tokens) is scrubbed from every log and stored error text (§6.3).
+	creds, err := registry.Credentials(cfg)
+	if err != nil {
+		return err
+	}
+	redact := append(append([]string(nil), tokens...), creds...)
 	providers, workerHandler, err := registry.Build(registry.Deps{Config: cfg, Home: home, DB: db, Files: files,
-		Redact: tokens, Changed: changed, Log: slog.New(slog.NewTextHandler(stderr, nil))})
+		Redact: redact, Changed: changed, Log: slog.New(slog.NewTextHandler(stderr, nil))})
 	if err != nil {
 		return err
 	}
 	h, err := hub.New(hub.Options{Config: cfg, Home: home, DB: db, Files: files, ClientTokens: tokens,
-		Redact: tokens, Providers: providers, WorkerHandler: workerHandler,
+		Redact: redact, Providers: providers, WorkerHandler: workerHandler,
 		Logf: logf})
 	if err != nil {
 		return err
