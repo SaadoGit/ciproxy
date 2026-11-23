@@ -59,6 +59,10 @@ func Open(path string) (*DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("store: ping reader: %w", err)
 	}
+	if err := migrate(context.Background(), write); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return db, nil
 }
 
