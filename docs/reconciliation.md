@@ -183,7 +183,7 @@ Known open issue (for M4): `ciproxy worker` fails closed after ~8s when the `doc
 
 | Package | Lines / budget | Answer |
 |---|---|---|
-| contain | 660 / 350 | Three platforms plus Docker behind one API; the zombie-aware group check (a worker in a container without an init would otherwise hang in `Wait`); boot-scoped sweep safety |
-| workerd | 936 / 400 | Bundle fetch with the full-bundle retry, the log poster with rewind and `complete=1`, artifact upload, cancel/shutdown settlement, the journal, the dual-clock fence, the once-listing of unrun leases, the CA-aware HTTP client |
-| cli | 1877 / 850 | Seven commands now live here (`hub`, `worker`, `run`, `exec`, `status`, `cancel`, `providers`, `init`); `run` alone carries submit, bundle upload with retry, the log loop across attempts, artifacts, `--json` and the exit-code mapping |
+| contain | 724 / 350 | Three platforms plus Docker behind one API; the zombie-aware group check (a worker in a container without an init would otherwise hang in `Wait`); boot-scoped sweep safety |
+| workerd | 1003 / 400 | Bundle fetch with the full-bundle retry, the log poster with rewind and `complete=1`, artifact upload, cancel/shutdown settlement, the journal, the dual-clock fence, the once-listing of unrun leases, the CA-aware HTTP client |
+| cli | 1817 / 850 | Seven commands now live here (`hub`, `worker`, `run`, `exec`, `status`, `cancel`, `providers`, `init`); `run` alone carries submit, bundle upload with retry, the log loop across attempts, artifacts, `--json` and the exit-code mapping |
 | sysload | 200 / 150 | Three OS sources; under the +50% line |
