@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -642,6 +643,71 @@ func TestRef_NoRemoteBlocksBranchNeeds(t *testing.T) {
 		provider.RefTip: router.Blocked, provider.RefOwnedTip: router.Blocked, provider.RefNone: router.Satisfied} {
 		if s := sourceState(need, run); s != want {
 			t.Fatalf("need %d: %v, want %v", need, s, want)
+		}
+	}
+}
+
+// refRecorder is a mock provider that records the Ref of every dispatch.
+type refRecorder struct {
+	*mock.Provider
+	mu   sync.Mutex
+	refs []string
+}
+
+func (p *refRecorder) Dispatch(ctx context.Context, req provider.DispatchRequest) (provider.Handle, error) {
+	p.mu.Lock()
+	p.refs = append(p.refs, req.Ref)
+	p.mu.Unlock()
+	return p.Provider.Dispatch(ctx, req)
+}
+
+func (p *refRecorder) dispatched() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.refs...)
+}
+
+func (h *remoteHarness) recording(id string, priority int, trust provider.Trust, need provider.RefNeed) *refRecorder {
+	logs := provider.LogAfter
+	if need == provider.RefNone {
+		logs = provider.LogPush
+	}
+	p := &refRecorder{Provider: mock.New(mock.Config{Info: provider.Info{ID: id, Type: "mock", Trust: trust, Priority: priority,
+		Ref: need, Logs: logs}, Status: linux, Vendor: mock.NewVendor(h.clock.Now)})}
+	h.add(p)
+	return p
+}
+
+// End to end through the scheduler and the runner: each provider is
+// dispatched the branch its RefNeed asks for (§3 DispatchRequest.Ref).
+func TestRef_DispatchCarriesRef(t *testing.T) {
+	h := newRemoteHarness(t, true)
+	tip := h.recording("cm", 50, provider.TrustHostedCI, provider.RefTip)
+	owned := h.recording("xcc", 50, provider.TrustHostedCI, provider.RefOwnedTip)
+	reach := h.recording("gha", 50, provider.TrustHostedCI, provider.RefReachable)
+	bundle := h.recording("mac-1", 50, provider.TrustLocal, provider.RefNone)
+	h.start()
+	c := h.commit(manifestFiles(nil))
+	h.publish("HEAD", "feature") // a user branch whose tip is the commit
+
+	h.hello("mac-1")
+	rw := h.submitWith(c, wire.RunFlags{Provider: "mac-1"})
+	h.until("claimed", 0, func() bool { return len(h.attempts(rw)) == 1 }) // before the worker goes stale
+	h.passedOn(rw, "mac-1")
+	var ro string
+	for _, id := range []string{"cm", "xcc", "gha"} {
+		r := h.submitWith(c, wire.RunFlags{Provider: id, NoCache: true})
+		h.passedOn(r, id)
+		if id == "xcc" {
+			ro = r
+		}
+	}
+	for _, c := range []struct {
+		p    *refRecorder
+		want string
+	}{{tip, "feature"}, {owned, "_ciproxy/" + ro}, {reach, ""}, {bundle, ""}} {
+		if got := c.p.dispatched(); len(got) != 1 || got[0] != c.want {
+			t.Errorf("%s dispatched Ref %q, want %q", c.p.Info().ID, got, c.want)
 		}
 	}
 }
