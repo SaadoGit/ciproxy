@@ -136,8 +136,8 @@ func (p *problems) secrets(m map[string]Secret) {
 }
 
 // providers validates every provider and returns the set of ids.
-func (p *problems) providers(list []Provider) map[string]bool {
-	ids := map[string]bool{}
+func (p *problems) providers(list []Provider) map[string]string {
+	ids := map[string]string{} // id → type
 	for i, pr := range list {
 		f := fmt.Sprintf("providers[%d]", i)
 		if pr.ID == "" {
@@ -148,10 +148,10 @@ func (p *problems) providers(list []Provider) map[string]bool {
 		switch {
 		case !nameRE.MatchString(pr.ID):
 			p.add("%s.id: want lowercase letters, digits and '-'", f)
-		case ids[pr.ID]:
+		case dupID(ids, pr.ID):
 			p.add("%s.id: duplicate provider id", f)
 		}
-		ids[pr.ID] = true
+		ids[pr.ID] = pr.Type
 		switch pr.Type {
 		case "external":
 			p.add("%s.type: %w", f, ErrExternalReserved)
@@ -232,7 +232,9 @@ func (p *problems) hosted(f string, pr Provider) {
 	}
 }
 
-func (p *problems) projects(m map[string]Project, ids map[string]bool) {
+func dupID(ids map[string]string, id string) bool { _, ok := ids[id]; return ok }
+
+func (p *problems) projects(m map[string]Project, ids map[string]string) {
 	for _, n := range sortedKeys(m) {
 		pr, f := m[n], "projects."+n
 		if !nameRE.MatchString(n) {
@@ -243,8 +245,13 @@ func (p *problems) projects(m map[string]Project, ids map[string]bool) {
 		if pr.Remote.URL == "" && (pr.Remote.Token != "" || pr.Remote.EphemeralRefs) {
 			p.add("%s.remote.url: required when the remote is configured", f)
 		}
-		if cs := pr.CommitStatus.Provider; cs != "" && !ids[cs] {
-			p.add("%s.commit_status.provider: %q is not a configured provider", f, cs)
+		if cs := pr.CommitStatus.Provider; cs != "" {
+			if typ, ok := ids[cs]; !ok {
+				p.add("%s.commit_status.provider: %q is not a configured provider", f, cs)
+			} else if typ != TypeGitHubActions {
+				// Only a github-actions provider holds a token that can post GitHub statuses (§7.2).
+				p.add("%s.commit_status.provider: %q is not a github-actions provider", f, cs)
+			}
 		}
 	}
 }

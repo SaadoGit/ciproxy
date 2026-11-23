@@ -231,17 +231,18 @@ func TestConfig_DurationDays(t *testing.T) {
 func TestConfig_Validation(t *testing.T) {
 	gha := `{id: gha, type: github-actions, token: "env:T"}`
 	for name, tc := range map[string]struct{ body, want string }{
-		"duplicate id":      {"providers:\n  - " + gha + "\n  - " + gha + "\n", "duplicate provider id"},
-		"bad reset day":     {"providers:\n  - {id: g, type: github-actions, token: \"env:T\", quota: {monthly_minutes: 10, reset_day: 29}}\n", "reset_day: must be 1-28"},
-		"zero reset day":    {"providers:\n  - {id: g, type: github-actions, token: \"env:T\", quota: {monthly_minutes: 10}}\n", "reset_day: must be 1-28"},
-		"workflow key":      {"providers:\n  - {id: x, type: xcode-cloud, key_id: \"env:K\", issuer_id: \"env:I\", private_key: \"env:P\", workflows: {ios: {id: a}}}\n", "must be project/job"},
-		"commit status":     {"projects: {p: {commit_status: {provider: nope}}}\n", "not a configured provider"},
-		"unknown min_trust": {"projects: {p: {min_trust: root}}\n", "unknown trust"},
-		"secret trust":      {"secrets: {S: {source: \"env:S\", min_trust: root}}\n", "unknown trust"},
-		"secret name":       {"secrets: {\"A-B\": {source: \"env:S\"}}\n", "environment variable name"},
-		"remote no token":   {"projects: {p: {remote: {url: \"https://git.example.internal/x.git\"}}}\n", "remote.token: required"},
-		"worker no hub":     {"worker: {id: mac-1, token: \"env:T\"}\n", "worker.hub"},
-		"max_concurrent":    {"providers:\n  - {id: g, type: github-actions, token: \"env:T\", max_concurrent: -1}\n", "max_concurrent"},
+		"duplicate id":       {"providers:\n  - " + gha + "\n  - " + gha + "\n", "duplicate provider id"},
+		"bad reset day":      {"providers:\n  - {id: g, type: github-actions, token: \"env:T\", quota: {monthly_minutes: 10, reset_day: 29}}\n", "reset_day: must be 1-28"},
+		"zero reset day":     {"providers:\n  - {id: g, type: github-actions, token: \"env:T\", quota: {monthly_minutes: 10}}\n", "reset_day: must be 1-28"},
+		"workflow key":       {"providers:\n  - {id: x, type: xcode-cloud, key_id: \"env:K\", issuer_id: \"env:I\", private_key: \"env:P\", workflows: {ios: {id: a}}}\n", "must be project/job"},
+		"commit status":      {"projects: {p: {commit_status: {provider: nope}}}\n", "not a configured provider"},
+		"commit status type": {"projects: {p: {commit_status: {provider: w}}}\nproviders:\n  - {id: w, type: worker, trust: local, token: \"env:T\"}\n", "not a github-actions provider"},
+		"unknown min_trust":  {"projects: {p: {min_trust: root}}\n", "unknown trust"},
+		"secret trust":       {"secrets: {S: {source: \"env:S\", min_trust: root}}\n", "unknown trust"},
+		"secret name":        {"secrets: {\"A-B\": {source: \"env:S\"}}\n", "environment variable name"},
+		"remote no token":    {"projects: {p: {remote: {url: \"https://git.example.internal/x.git\"}}}\n", "remote.token: required"},
+		"worker no hub":      {"worker: {id: mac-1, token: \"env:T\"}\n", "worker.hub"},
+		"max_concurrent":     {"providers:\n  - {id: g, type: github-actions, token: \"env:T\", max_concurrent: -1}\n", "max_concurrent"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := load(t, tc.body, nil)
@@ -268,11 +269,18 @@ func TestConfig_EnvOverridesClient(t *testing.T) {
 
 func TestResolve_Env(t *testing.T) {
 	c := mustLoad(t, "")
-	c.getenv = env(map[string]string{"A": " val \n"})
-	if v, err := c.Resolve("env:A"); err != nil || v != "val" {
+	c.getenv = env(map[string]string{"A": " value-a \n", "SHORT": "abcde"})
+	if v, err := c.Resolve("env:A"); err != nil || v != "value-a" {
 		t.Fatalf("got %q, %v", v, err)
 	}
 	wantErr(t, func() error { _, err := c.Resolve("env:MISSING"); return err }(), "MISSING")
+	// Every credential is redacted from logs, so any value under 6 bytes is refused,
+	// and the error never carries it.
+	_, err := c.Resolve("env:SHORT")
+	wantErr(t, err, "shorter than 6 bytes")
+	if strings.Contains(err.Error(), "abcde") {
+		t.Fatalf("error leaks the value: %v", err)
+	}
 }
 
 func TestResolve_File(t *testing.T) {

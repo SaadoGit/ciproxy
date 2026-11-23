@@ -42,8 +42,10 @@ func checkRefSyntax(ref string) error {
 //	             others (mode 0600 on unix)
 //	cmd:COMMAND  stdout of COMMAND run by the platform shell, trimmed
 //
-// An unset or empty value is an error. Errors name the reference's source
-// (variable name, file path) but never carry a value.
+// An unset or empty value is an error, and so is a value shorter than
+// MinSecretBytes: every credential is redacted from logs (§6.3), and a value
+// that short cannot be. Errors name the reference's source (variable name,
+// file path) but never carry a value.
 func (c *Config) Resolve(ref string) (string, error) {
 	if err := checkRefSyntax(ref); err != nil {
 		return "", err
@@ -59,11 +61,9 @@ func (c *Config) Resolve(ref string) (string, error) {
 	var val string
 	switch scheme {
 	case "env":
-		val = strings.TrimSpace(getenv(arg))
-		if val == "" {
+		if val = strings.TrimSpace(getenv(arg)); val == "" {
 			return "", fmt.Errorf("environment variable %s is unset or empty", arg)
 		}
-		return val, nil
 	case "file":
 		b, err := readPrivateFile(filepath.Join(home, arg), arg)
 		if err != nil {
@@ -79,6 +79,9 @@ func (c *Config) Resolve(ref string) (string, error) {
 	}
 	if val = strings.TrimSpace(val); val == "" {
 		return "", fmt.Errorf("%s secret reference resolved to an empty value", scheme)
+	}
+	if len(val) < MinSecretBytes {
+		return "", fmt.Errorf("%s secret reference: value is shorter than %d bytes and cannot be redacted", scheme, MinSecretBytes)
 	}
 	return val, nil
 }
@@ -151,8 +154,8 @@ func runCmd(command string) (string, error) {
 	return out.String(), nil
 }
 
-// ValidateSecrets resolves every `secrets:` source and refuses a value shorter
-// than MinSecretBytes, which the scrubber could not redact (§6.3). It is a
+// ValidateSecrets resolves every `secrets:` source; Resolve refuses a value
+// shorter than MinSecretBytes, which the scrubber could not redact (§6.3). It is a
 // separate pass from Validate so a config validates without its secrets.
 func (c *Config) ValidateSecrets() error {
 	names := make([]string, 0, len(c.Secrets))
@@ -162,11 +165,8 @@ func (c *Config) ValidateSecrets() error {
 	sort.Strings(names)
 	var errs []error
 	for _, n := range names {
-		v, err := c.Resolve(c.Secrets[n].Source)
-		if err != nil {
+		if _, err := c.Resolve(c.Secrets[n].Source); err != nil {
 			errs = append(errs, fmt.Errorf("secrets.%s: %w", n, err))
-		} else if len(v) < MinSecretBytes {
-			errs = append(errs, fmt.Errorf("secrets.%s: value is shorter than %d bytes and cannot be redacted", n, MinSecretBytes))
 		}
 	}
 	return errors.Join(errs...)
