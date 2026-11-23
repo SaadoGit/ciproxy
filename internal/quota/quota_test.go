@@ -182,6 +182,7 @@ func TestEst(t *testing.T) {
 		{"no history, long timeout capped at 10m", 0, false, 30 * time.Minute, 1, 10},
 		{"no history, short timeout", 0, false, 3 * time.Minute, 2, 6},
 		{"a zero last duration is still history", 0, true, 30 * time.Minute, 1, 0},
+		{"partial minute rounds up like billing", 61 * time.Second, true, 30 * time.Minute, 2, 4},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

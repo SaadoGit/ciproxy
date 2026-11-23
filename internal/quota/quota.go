@@ -56,13 +56,14 @@ func Billed(wall time.Duration, weight float64) float64 {
 }
 
 // Est is the admission estimate in weighted minutes: the last passed duration
-// when there is one, else min(jobTimeout, DefaultEstimate).
+// when there is one, else min(jobTimeout, DefaultEstimate), rounded up to whole
+// minutes like Billed so a reservation covers what the attempt will be billed.
 func Est(last time.Duration, haveLast bool, jobTimeout time.Duration, weight float64) float64 {
 	d := min(jobTimeout, DefaultEstimate)
 	if haveLast {
 		d = last
 	}
-	return d.Minutes() * weight
+	return Billed(d, weight)
 }
 
 // OverThreshold reports (used + reserved) / limit ≥ threshold. A limit that is
