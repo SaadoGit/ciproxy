@@ -1,0 +1,98 @@
+# ciproxy v0.1 — Reconciliation of the Round 2 reviews (final)
+
+Inputs: `v1-design.md`, `v1-plan.md`, `review-astra.md` (**A**), `review-neon.md` (**N**), `BRIEF.md`.
+Outputs: `DESIGN.md` (sections `§`) and `IMPLEMENTATION_PLAN.md` (units `U`, checkpoints `C`).
+Verdicts: **Accepted** (as proposed) · **Modified** (intent kept, mechanism changed) · **Deferred** (v0.2) · **Not adopted**.
+
+## 1. Coordinator decisions
+
+| # | Decision | Where it lands |
+|---|---|---|
+| D1 | Windows worker stays in v0.1, with suspended start → Job Object → resume from day one | §6.4, U2.3a; assumption A5 is deleted, not tested for |
+| D2 | `PowerController` and plugin `wake`/`sleep` cut from v0.1 | §3 has no optional interface; §8 keeps it additive for `azure-vm` |
+| D3 | Verified vendor facts adopted, `⚠ verify` removed for them | §7.2 (`return_run_details` primary, run-name fallback), §7.3 (no cancel route, commit checked in `Poll`), §7.4 (body shape, cancel 200/208) |
+| D4 | Engineering call on `external` | Section 2 below |
+| D5 | M0 defaults pinned | `go.yaml.in/yaml/v3`, `Apache-2.0`, `github.com/ciproxy/ciproxy`; M0 no longer blocks on the owner |
+
+Facts not on the coordinator's verified list keep a `⚠ verify` tag in §7 (billing multipliers, the two list endpoints used by `Reconcile`, Codemagic log and artifact field names).
+
+## 2. The `external` plugin protocol: implement in v0.2, design now
+
+**Call: v0.1 ships no plugin runner.** The protocol is written down as a draft (§8.1), `type: external` is a reserved config value that fails validation with a clear message, and v0.1 builds the two things that make v0.2 cheap: JSON-tagged provider DTOs and a shared conformance suite (`internal/provider/providertest`).
+
+| Weighed | Finding |
+|---|---|
+| Contract maturity | This round changed `Provider` in four places (`Reconcile`, `Error.Definite`, `RefNeed`/`LogMode`, the typed result). A wire protocol published in v0.1 would freeze the version that just failed review and force a `v:2` within one release. |
+| Recovery | One process per operation, killed on timeout during `dispatch`, is exactly the ambiguous-dispatch case of A3. A plugin would be the only provider type able to double-run a job until it implements `reconcile` and passes the same tests. |
+| Host trust | A plugin runs as the hub's OS user with resolved credentials and reports artifact paths. That needs its own trust statement and tests (config scoping, confinement to the artifact directory). Small, but new attack surface with no v0.1 caller. |
+| Extensibility lost | Little. A built-in provider is one package plus one registry line, and the brief asks to *design* the protocol, which §8.1 does. Users who cannot recompile wait one release. |
+| Entry criteria for v0.2 | All four built-in adapters pass `providertest` (lost dispatch reply, restart mid-dispatch, cancel then terminal, download retry on the same handle). The `external` adapter must then pass the same suite through the example plugin. |
+
+## 3. Astra
+
+| Finding | Verdict | Resolution |
+|---|---|---|
+| B6 long-poll | Accepted | One held sync per session, reply always computed from durable state, so a lost reply is harmless. Assign wake-up and log flush are measured separately at C2 (§5.2). |
+| B4 HRW + `spill_after` | Accepted | Spill clock runs from `runnable_at` and restarts on requeue; the scheduler arms a timer for the next deadline; quota is admitted for the selected platform inside the claim transaction (§4.3). |
+| Remote refs: drop the uniform rule | Modified | One namespace, three needs: `RefReachable` (GitHub: no push if any user branch contains the commit), `RefTip` (stub-guarded: an exact user tip may be reused), `RefOwnedTip` (unguarded mapped workflows build hub-owned refs only). Publication credential is separate from dispatch credential; a rejected push sends the run back to workers (§5.4). |
+| 1 Exactly-once transitions | Accepted | All state changes are named `store` transactions with compare-and-set on the expected state; unique index for one live attempt per leg; finalize bills once and is a no-op on replay; pragmas ride the DSN (§4.1). |
+| 2 Fenced leases | Accepted | Session epoch per worker, lease-scoped calls carry it, stale calls get `409`. Worker self-fences on a monotonic deadline that always precedes the hub's expiry (§5.2). |
+| 2 Artifact staging | Modified | No staging and rename. Logs and artifacts live under the attempt ID forever; the leg points at the winning attempt. Crash-safe by construction (§5.6). |
+| 3 Ambiguous dispatch | Accepted | Intent row precedes the call. `Reconcile` returns candidate builds; the hub applies one exactly-one rule for every adapter. Unresolvable ⇒ attempt `unknown`, no redispatch. Poll, log and download failures retry on the same handle (§3.3). |
+| 4 DAG before cache, precedence | Accepted | Cache is consulted when a leg becomes runnable, never at submit for a blocked leg. Cancel wins the run state; canceled attempts are observed until physically terminal and billed; unsolicited vendor cancel ⇒ `errored`, not retried (§4.2). |
+| 5 What a cached green certifies | Modified | Stronger than verification: the hub computes manifest and hashes from the anchored commit, the client sends neither. Key covers the effective job; mapped workflows are cached only with `equivalent: true`; `retry: never` forces `dedupe: false`; default workspace is `clean` with declared caches kept; an expired artifact is a miss (§4.5, §5.3). |
+| 6 Durable bundle readiness | Accepted | `source_state` gates leg creation, so no lease can exist before the pin. `submission_id` is unique; a replay returns the original run and supersedes nothing. Supersede is applied at readiness, by run ID order (§5.3, §4.6). |
+| 7 One durable ref owner | Accepted | `remote_refs` row per run written before the push; create and delete are server-side compare-and-set; deletion waits for the run and every attempt to be physically terminal; the janitor walks owned rows only (§5.4). |
+| 8 Quota is admission control | Accepted | Admission inequality tested as such, overage shown; `reserved_period_start` persisted, released once; billed minutes book to the period of `finished_at` (§4.4). |
+| 9 Redacted log offsets | Accepted | `raw_input_offset` and `public_log_bytes` are separate cursors; the hub acknowledges only raw bytes whose redacted form is on disk; restart truncates to the cursor and the worker replays from its spool (§5.5). |
+| 10 Credentials at point of use | Accepted | Per-job secret expressions in stubs, `persist-credentials: false`, job env built from an allowlist, origin-pinned HTTP client with credential-free downloads, no credential in handles or errors, `os.Root` for artifact IO, expanded-size cap. Docker metadata and shared worker account are declared boundary, not fixed (§6). |
+| 10 Scan gaps | Modified | Preflight scans every new blob (`rev-list --objects`), not patches, which covers merges and binaries (§5.4). |
+| 11 Containment before execution | Accepted | Windows suspended start, fail closed; Docker labels and label-based reconcile; Unix sweep verifies leader start time before killing a journaled group (§6.4). |
+| 12 Hosted result fidelity | Accepted | `ciproxy exec` writes `ciproxy-result.json`; the hub refines the vendor phase from it for every stub-based provider; exit 86 is no longer a signal; mapped workflows report exit `1` (§3.2). |
+| S1 Vertical slice before freeze | Accepted | `gitx` and the hub side of the worker protocol move into M1; U1.10 proves submit → bundle → lease → result and a lost dispatch reply across a restart; contracts freeze at C1, after the proof. Registry is orchestrator-owned everywhere. |
+| S2 No mechanical triggers | Accepted | Line budgets advisory, allowlist covers direct dependencies, R6 only for observable contracts and trust boundaries, every piece of in-memory state has a named owner (plan W1–W7). |
+| S3 Defer plugin and power control | Accepted | Section 2 and D2. |
+| S4 One gate, labeled evidence | Accepted | `make check` (fast) and `make gate` (adds tagged e2e, once); `go test -c ./internal/store` on all five targets; evidence reported as executed, cross-built or not run. |
+| S5 Bootstrap the hosted smoke | Accepted | Stub template has an install mode `source@<rev>` used until the first release exists; vendor facts become fixtures. |
+
+## 4. Neon
+
+| Finding | Verdict | Resolution |
+|---|---|---|
+| 1.1 Cap `follow`/`wait` | Accepted | Server never holds a response longer than 25s and never after the first byte; `X-Ciproxy-Complete`; the client reconnects by offset (§5.1, §5.5). |
+| 1.1 Scheduler must not block | Accepted | The scheduler only ranks and claims. `Dispatch`, git and vendor IO run on the attempt goroutine or the source task (§4.1, W5). |
+| 1.2 Platform chosen before quota | Accepted | A candidate is a `(provider, platform)` pair; the cheapest admitted platform is chosen before ranking (§4.3). |
+| 1.2 `spill_after` 15s | Accepted | Default 60s. Per-job override not added: one knob until evidence asks for two. |
+| 1.2 Weight tie-breaker | Accepted | Order is `over_threshold, priority desc, weight asc, hrw desc`. |
+| 1.3 Premature ref deletion | Accepted | Same fix as A7. |
+| 1.3 Preflight on a bare repo | Accepted | Fetch remote heads first, then scan `--not --remotes=origin`. The same fetch answers reachability. |
+| 1.3 Reused-branch race | Accepted | Covered by the guard rule of `RefTip` and `RefOwnedTip`. |
+| 2 `publish` example | Accepted | The example packs and pushes in one job; `after` is ordering and gating only (§2.1). |
+| 2 `client:` block, `cancel`, `run --attach`, `--json` | Accepted | §1, §2.2. Group logs carry a `[job] ` prefix. |
+| 2 `init --local`, startup probe, seeding | Accepted | Loopback bootstrap with generated tokens; static status seeded from config, all hosted providers probed at start (§4.3). |
+| 2 Timestamped `tx` refs | Accepted | `refs/ciproxy/tx/<unix_s>-<rand>` (§5.3). |
+| 2 Stub size, `restore_key` | Accepted | Budget ~60 lines per stub; one cache step per job with a prefix restore key (§7.2). |
+| 2 Xcode Cloud and Codemagic facts | Accepted | D3. Codemagic reads its YAML from the built branch: documented as `invalid` on branches without the stub. |
+| 2 Provider-interface leaks | Modified | `LiveLogs` becomes `LogMode` (`push`, `after`, `live`), so the worker needs no idle `StreamLogs`. The two `external` leaks are fixed in the §8.1 draft. |
+| 3 U2.3 split, `exec.go`, U3.0, U3.7 | Accepted | U2.3a (`contain`, `sysload`) and U2.3b (`workerd`); the hub half of Neon's U2.3a is U1.9 because the slice needs it. `cli/exec.go` is in U2.2. U3.0 freezes the stub contract. U3.7 owns the hosted hub tests. |
+| 3 W1, W3, W5, W6, W7 | Accepted | YAML path pinned; spec gaps closed in `DESIGN.md`; scheduler rule added; "project-defined interface"; hygiene script allows loopback and documentation ranges, catches private and carrier-grade ranges. |
+| 3 W4 metric and hub budget | Modified | Metric defined, hub raised to 1300, but advisory (A-S2): the watchdog asks a question at +50%, it does not stop the unit. |
+| 3 Missing tests | Accepted | Every test named by either reviewer is in the acceptance tables. |
+| 3 Dogfood fixture | Accepted | U4.4 starts an ephemeral hub and worker under `CIPROXY_HOME`. |
+| Cut 10 `PowerController` | Accepted | D2. |
+| Cut 11 Windows worker | Not adopted | D1. The risk it removed is closed by construction instead. |
+| Cut 12 Worker `StreamLogs` wait | Accepted | Through `LogMode`. |
+
+## 5. Architect's own changes, forced by the fixes (not yet seen by a reviewer)
+
+| Change | Why |
+|---|---|
+| Client sends neither manifest nor hashes; legs are created by the hub at source readiness | Removes the trusted-client question and the lease-before-bundle race with one rule. Cost: a new commit always uploads its (small, incremental) bundle before a cache hit returns. |
+| New leaf packages `fsstore`, `contain`, `workspace`; worker HTTP routes live in `provider/worker` | Each owns one piece of state named by the reviews (files on disk, process trees, checkouts, sessions) and lets parallel units stay in separate packages. |
+| `RefNeed` replaces `Transport` | The hub resolves source references with no branch on provider type. |
+| Preflight scans blobs instead of patches | Simpler code, closes the merge and binary gap. |
+| Default `workspace: clean`, `retry: never` implies `dedupe: false`, secrets under 6 bytes refused | Defaults that cannot produce a false green or an unredactable secret. |
+
+## 6. What remains open
+
+Nothing architectural is contested between the reviewers. Three items are evidence gaps, not disagreements: the two list endpoints `Reconcile` uses on Xcode Cloud and Codemagic (if either cannot identify one build, that adapter returns `ErrUnsupported` and the attempt becomes `unknown`, which is already the designed safe path), Xcode Cloud ref indexing time (A3, live smoke only), and the Windows resume call on real runners (U2.3a, executed natively in CI).
