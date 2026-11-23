@@ -13,20 +13,14 @@ import (
 
 	"github.com/ciproxy/ciproxy/internal/execjob"
 	"github.com/ciproxy/ciproxy/internal/manifest"
+	"github.com/ciproxy/ciproxy/internal/stubs"
 )
 
 // Exit codes of `ciproxy exec` beyond the job's own (DESIGN §1, §3.2): 86 is
 // execjob.ExitSHAMismatch, 64 and 70 are exitUsage and exitInfra.
 
-const defaultExecOut = "ciproxy-out"
-
-// planOutput is the one JSON object `exec --plan` prints. The hosted stubs
-// feed it to the provider's cache step (§7.2).
-type planOutput struct {
-	Key        string   `json:"key"`
-	RestoreKey string   `json:"restore_key"`
-	Paths      []string `json:"paths"`
-}
+// defaultExecOut is the output directory a hosted stub uploads (frozen in stubs).
+const defaultExecOut = stubs.OutDir
 
 // Exec is `ciproxy exec <job>`: run one job of the manifest in the current
 // checkout, no hub (DESIGN §1). The job's output goes to stdout, ciproxy's own
@@ -71,7 +65,9 @@ func execIn(ctx context.Context, dir string, args []string, stdout, stderr io.Wr
 		if paths == nil {
 			paths = []string{}
 		}
-		if err := writeJSON(stdout, planOutput{key, restoreKey, paths}); err != nil {
+		// The one JSON object `exec --plan` prints; the hosted stubs feed it to
+		// the provider's cache step (§7.2). Its shape is frozen in stubs.
+		if err := writeJSON(stdout, stubs.CachePlan{Key: key, RestoreKey: restoreKey, Paths: paths}); err != nil {
 			return fail(stderr, "exec", err)
 		}
 		return exitOK
