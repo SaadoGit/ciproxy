@@ -1,0 +1,36 @@
+// Package sysload samples the machine's load for the worker's backpressure
+// (DESIGN §5.2, §7.1). It is a leaf: it imports nothing from internal/ and
+// pulls in no gopsutil. Sources: Linux /proc/loadavg and /proc/meminfo,
+// macOS sysctl, Windows GetSystemTimes and GlobalMemoryStatusEx, via the
+// standard library and golang.org/x/sys.
+//
+// This file holds the shared type and signature. The per-OS readers are added
+// by U2.3a as sysload_linux.go, sysload_darwin.go and sysload_windows.go.
+//
+// Whether the worker is "accepting" (cpu < max_cpu, free memory >=
+// min_free_mem_mb, with hysteresis) is decided by workerd from these numbers,
+// never here: sysload only measures.
+package sysload
+
+import "errors"
+
+var errNotImplemented = errors.New("sysload: not implemented")
+
+// Sample is one reading of the machine's load. The worker sends it as
+// wire.WorkerLoad.
+type Sample struct {
+	// CPU is the fraction of total CPU capacity in use, clamped to 0..1.
+	CPU float64
+	// MemFreeMB is memory available to new work, in MiB (available, not merely
+	// unused: reclaimable cache counts as available).
+	MemFreeMB int64
+	// DiskFreeMB is the free space, in MiB, of the volume holding workDir.
+	DiskFreeMB int64
+}
+
+// Read samples the machine. workDir is the worker's work directory; it
+// selects the volume whose free space is reported. A reader that needs two
+// readings to compute CPU (Windows) keeps its previous reading in the package.
+func Read(workDir string) (Sample, error) {
+	return Sample{}, errNotImplemented
+}
