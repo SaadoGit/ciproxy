@@ -6,12 +6,24 @@ Spills a job to GitHub Actions by dispatching a generated `workflow_dispatch` st
 
 ## Setup
 
-1. Generate the stub on the repository's **default branch** (`ciproxy init --stub github-actions --install …`). GitHub
-   runs a dispatched workflow's definition from the `ref` it is dispatched on, which the adapter sets to
-   `default_branch`; the code under test is checked out by the stub at `inputs.sha`, so the commit only has to be
-   reachable on GitHub (§5.4).
+1. Generate the stub on the repository's **default branch** (`ciproxy init --stub github-actions --install …`, run at the
+   top of the repository after `ciproxy init`). It writes `.github/workflows/ciproxy.yml` and refuses to overwrite one
+   that exists unless you pass `--force` (the stub is generated whole: merge your changes by hand). GitHub runs a
+   dispatched workflow's definition from the `ref` it is dispatched on, which the adapter sets to `default_branch`; the
+   code under test is checked out by the stub at `inputs.sha`, so the commit only has to be reachable on GitHub (§5.4).
+   Commit the stub to the default branch **before** the first dispatch.
+
+   `--install` says how the runner gets ciproxy:
+
+   | Mode | Meaning |
+   |---|---|
+   | `source@REV` | The stub builds `github.com/ciproxy/ciproxy/cmd/ciproxy` at `REV` (a full 40-hex commit or a tag name) with `go install`. Needs Go on the runner (GitHub's hosted images have it) and a published module at that path. |
+   | `release` | The stub downloads a release archive and verifies its SHA-256. **Until a release is published its checksums are placeholders**, so such a stub fails at verification (and `init` warns you). Use `source@REV` until then. |
 2. Create a token (below) and expose it to the hub, for example `GITHUB_DISPATCH_TOKEN`.
-3. Add the provider to the hub config:
+3. If a job declares `secrets`, add each as a **repository secret** with the same name. The stub binds a secret only to
+   the step that runs the job, and only when `inputs.job` is a job that declares it; the checkout uses
+   `persist-credentials: false`. Hub-held `secrets:` values are never sent to a hosted provider.
+4. Add the provider to the hub config:
 
 ```yaml
 providers:
@@ -25,9 +37,44 @@ providers:
     quota: {monthly_minutes: 2000, reset_day: 1, weights: {linux: 1, windows: 2, macos: 10}}
 ```
 
+The key under `projects` is the manifest's `project` name (not `owner/name`; that goes in `repo`). `runners` keys are
+`os/arch` in the manifest vocabulary (`macos`, not `darwin`); a platform with no entry cannot be dispatched.
+
 `runners` serves two purposes: the label sent as `runs_on` for a platform, and (read backwards) the platform of a
-finished job, so its minutes get that platform's weight. `ciproxy providers --probe` checks that each workflow exists
+finished job, so its minutes get that platform's weight. `ciproxy providers --probe gha` checks that each workflow exists
 and prints the rate-limit headers of the answer.
+
+## Operator duties
+
+GitHub Actions needs only that the commit is **reachable** from a branch on GitHub. When it is not (an unpushed commit),
+ciproxy can publish it to `_ciproxy/<run-id>` **only if you set `ephemeral_refs: true`** for the project. If you do:
+
+- **Exclude `_ciproxy/**` from every push-triggered workflow** of the repository, other than the generated stub, which
+  has no push trigger:
+
+  ```yaml
+  on:
+    push:
+      branches-ignore: ['_ciproxy/**']
+  ```
+
+  Otherwise every ciproxy run also starts your push workflows on the ephemeral branch, which costs minutes and can run
+  deploy steps.
+- Or point the project's `remote.url` and this provider's `repo` at a **dedicated CI mirror** with no other triggers.
+- Or leave `ephemeral_refs` off: a commit that is not already on GitHub then runs on your workers only.
+
+A wildcard branch ruleset or a rule against workflow-file changes can reject the push; the run then stays on workers
+(see Gotchas). Publication and dispatch use **separate credentials** (`projects.<name>.remote.token` and this provider's
+`token`); the dispatch token is never widened to make a push pass. See
+[`docs/config.md`](../config.md#operator-duties-for-ephemeral-refs).
+
+## Limits worth knowing
+
+On the runner, `ciproxy exec` replaces the job's declared secret values, and their base64 and URL-encoded forms, with
+`***` in the job's output, and the hub scrubs its own credentials (client, provider, worker and remote tokens) from every
+log it stores, hosted output included. **Other encodings or transformed values are not caught**, and a secret shorter than
+6 bytes is refused. The pre-publication scan is a high-signal filter, not a secret scanner. A job that prints a secret in
+another form leaks it into the hosted log. See [Security](../security.md).
 
 ## What the stub must contain
 
@@ -83,6 +130,11 @@ so the log and artifact blob stores never see it. It is never in `Handle.Data`, 
   handle and must name the artifact; it is an ID, not a secret.
 
 ## Commit statuses (`internal/ghstatus`)
+
+Statuses are reported for legs run by **any** provider when the run is submitted with `ciproxy run --report`, or always
+for a project whose `commit_status.provider` names a `github-actions` provider (its token is the one that posts; it needs
+the Commit statuses permission above). They are posted from an outbox after the database transaction, so a restart loses
+none.
 
 `Post(ctx, repo, sha, context, state, targetURL, description)` sends `POST /repos/{o}/{r}/statuses/{sha}`.
 `ForLeg(job, legState)` gives context `ciproxy/<job>`; `ForGroup(target, legStates)` gives `ciproxy/<target>`.

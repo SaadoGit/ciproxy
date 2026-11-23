@@ -1,0 +1,47 @@
+# systemd unit for a ciproxy worker. Template: replace the placeholders, see README.md.
+#
+#   sudo install -m 0644 ciproxy-worker.service /etc/systemd/system/ciproxy-worker.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now ciproxy-worker
+#
+# Placeholders: the dedicated account `ciproxy-worker`, the binary
+# /usr/local/bin/ciproxy and the config home /var/lib/ciproxy-worker. The worker
+# reads $CIPROXY_HOME/config.yaml (a `worker:` block) and keeps its work/ directory
+# in the same place.
+
+[Unit]
+Description=ciproxy worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ciproxy-worker
+Group=ciproxy-worker
+Environment=CIPROXY_HOME=/var/lib/ciproxy-worker
+# Jobs get only a fixed base environment (PATH, HOME, ...), so give the worker the
+# PATH your toolchains need:
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# A worker token referred to as env:NAME can come from a root-only file:
+#   EnvironmentFile=/etc/ciproxy/worker.env
+ExecStart=/usr/local/bin/ciproxy worker
+Restart=on-failure
+RestartSec=5
+# On SIGTERM the worker cancels its jobs: SIGTERM to each job's process group, 10 s
+# of grace, then SIGKILL. Allow it that long.
+TimeoutStopSec=45
+# KillMode=control-group (the default) also removes any process a job started with
+# setsid, which the worker's own containment cannot reach.
+
+StateDirectory=ciproxy-worker
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+# No ProtectSystem/ProtectHome here: jobs run your toolchains and write caches in the
+# account's home. Add only the restrictions your jobs tolerate.
+#
+# Docker jobs need access to the Docker socket. Membership of the `docker` group is
+# equivalent to root on the machine: add it only if you accept that.
+#SupplementaryGroups=docker
+
+[Install]
+WantedBy=multi-user.target

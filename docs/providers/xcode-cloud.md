@@ -5,7 +5,7 @@ already have, on a branch the hub owns, and reports how that workflow ended. Con
 
 - There is no result file. A green means *the Xcode Cloud workflow passed*. It certifies the manifest job only if you
   set `equivalent: true` for that mapping, and the hub writes a result-cache entry only then (DESIGN §4.5).
-- It builds `RefOwnedTip`: the hub pushes `_ciproxy/<attempt>` to the SCM remote before dispatch, and the adapter
+- It builds `RefOwnedTip`: the hub pushes `_ciproxy/<run-id>` to the SCM remote before dispatch, and the adapter
   starts the workflow on that branch.
 - Logs arrive after the build ends (`LogAfter`): build actions and their issues as text. Artifacts are the build
   actions' artifacts, each zip extracted under `<action>/<archive>/`.
@@ -53,10 +53,20 @@ works (a `401` is reported as `auth`).
 
 ## Operator duty: keep `_ciproxy/**` out of start conditions
 
-The hub pushes an ephemeral branch `_ciproxy/<attempt>` and starts the build itself (DESIGN §5.4). If a workflow has a
+The hub pushes an ephemeral branch `_ciproxy/<run-id>` and starts the build itself (DESIGN §5.4). If a workflow has a
 **branch-change start condition** that matches that branch, Xcode Cloud starts a second, uninvited build on every
 push. Exclude `_ciproxy/**` from every Xcode Cloud start condition of the mapped repository, or point the hub's
 `remote` at a dedicated CI mirror. The adapter cannot check this.
+
+**Xcode Cloud always needs an owned ref**: nothing checks the commit before the workflow's own steps, so the hub builds
+only a branch it owns. The project therefore needs `remote.url`, `remote.token` and `ephemeral_refs: true` in the hub
+config, and a clean preflight scan. Without them the provider leaves the run's candidates, and a job mapped only to Xcode
+Cloud has no eligible provider (it ends `errored (no_provider)`, exit `75`, after `queue_timeout`). Mapping also means the
+provider serves only the `project/job` keys in `workflows`; other jobs never go there.
+
+Limits of the safety net, stated plainly: the pre-publication scan is a high-signal filter, not a secret scanner, and the
+hub's scrubber catches only credentials it holds and the encodings it knows (see [Security](../security.md)). Xcode Cloud
+secrets live in App Store Connect, never in ciproxy.
 
 ## Behaviour worth knowing
 

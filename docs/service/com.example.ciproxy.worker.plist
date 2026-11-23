@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd job for a ciproxy worker on macOS. Template: replace the placeholders.
+  See README.md for the account, the install commands and when to use a LaunchAgent.
+
+  Placeholders: label com.example.ciproxy.worker, account `ciproxy`, binary
+  /usr/local/bin/ciproxy, config home /var/ciproxy (owned by that account, mode 0700), logs /var/log/ciproxy.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.example.ciproxy.worker</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/ciproxy</string>
+    <string>worker</string>
+  </array>
+
+  <!-- Run as the dedicated account, not root. Omit these two keys in a LaunchAgent. -->
+  <key>UserName</key>
+  <string>ciproxy</string>
+  <key>GroupName</key>
+  <string>staff</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>CIPROXY_HOME</key>
+    <string>/var/ciproxy</string>
+    <!-- launchd starts with a minimal PATH. Jobs get only the base environment, so give
+         the worker the directories of git, docker and your toolchains. -->
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+
+  <key>WorkingDirectory</key>
+  <string>/var/ciproxy</string>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <!-- Restart after any exit, but not faster than every 10 s. -->
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <!-- On a stop launchd sends SIGTERM and waits this long before SIGKILL: the worker
+       cancels its jobs with a 10 s grace. -->
+  <key>ExitTimeOut</key>
+  <integer>45</integer>
+
+  <key>StandardOutPath</key>
+  <string>/var/log/ciproxy/worker.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/var/log/ciproxy/worker.err.log</string>
+</dict>
+</plist>

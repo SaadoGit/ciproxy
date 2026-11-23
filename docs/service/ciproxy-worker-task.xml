@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Windows Task Scheduler definition for a ciproxy worker. Template: replace the placeholders.
+  This copy is UTF-8 so it reads and diffs well; schtasks wants UTF-16, so README.md shows how to
+  convert it (and its encoding declaration) before importing.
+
+  Placeholders: the account EXAMPLE-HOST\ciproxy, the binary C:\ciproxy\ciproxy.exe and the
+  config home C:\ProgramData\ciproxy.
+-->
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>ciproxy worker</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <BootTrigger>
+      <Enabled>true</Enabled>
+      <Delay>PT30S</Delay>
+    </BootTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <!-- The dedicated, non-administrator account. It needs "Log on as a batch job". -->
+      <UserId>EXAMPLE-HOST\ciproxy</UserId>
+      <LogonType>Password</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>true</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>999</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <!-- Task Scheduler has no environment element, so cmd.exe sets CIPROXY_HOME first.
+         Without it the worker uses %USERPROFILE%\.ciproxy of the account. -->
+    <Exec>
+      <Command>cmd.exe</Command>
+      <Arguments>/c "set CIPROXY_HOME=C:\ProgramData\ciproxy&amp;&amp; C:\ciproxy\ciproxy.exe worker"</Arguments>
+      <WorkingDirectory>C:\ProgramData\ciproxy</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>

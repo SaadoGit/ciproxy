@@ -14,23 +14,52 @@ Type `codemagic` (DESIGN §7.4). Hosted CI, trust zone `hosted-ci`, `RefTip`, `L
 
 ```yaml
 providers:
-  - id: codemagic-1
+  - id: cm
     type: codemagic
+    priority: 50
     token: env:CODEMAGIC_TOKEN
     projects:
-      example-org/example-app:
+      example-app:                       # the manifest's `project` name, not owner/name
         app_id: "<app id>"
         workflows:
-          "linux/amd64": ciproxy-linux     # key under `workflows:` in codemagic.yaml
-          "darwin/arm64": ciproxy-mac
-    quota: { monthly_minutes: 500, reset_day: 1 }   # optional
+          "linux/amd64": ciproxy-linux   # "os/arch" -> workflow key in codemagic.yaml (os is macos, never darwin)
+          "macos/arm64": ciproxy-macos
+    quota: { monthly_minutes: 500, reset_day: 1, weights: {macos: 1} }   # optional
 ```
 
-4. Put the stub in the repository (`ciproxy init --stub codemagic`, U3.6) and push it to **every branch ciproxy
-   builds**. Codemagic reads `codemagic.yaml` from the built branch: a branch without the stub has no such
+   The generated stub defines one workflow per platform that some job's `requires.os` names, among `linux`
+   (`ciproxy-linux`, instance `linux_x2`) and `macos` (`ciproxy-macos`, `mac_mini_m2`); a manifest naming neither gets
+   `ciproxy-macos`. A platform with no `workflows` entry in the config cannot be dispatched (`invalid`: "has no workflow
+   for …").
+4. Put the stub in the repository: at the top of the repository, after `ciproxy init`, run
+   `ciproxy init --stub codemagic --install source@REV` (`REV`: a full commit SHA or a tag of ciproxy). It writes
+   `codemagic.yaml` (and refuses to overwrite one unless `--force`) and prints the steps still to do. The `source@REV` mode
+   builds ciproxy on the Codemagic instance with `go install` (installing Go with Homebrew when it is missing); the
+   `release` mode has placeholder checksums until a release is published, so use `source@REV` for now. Push the stub to **every
+   branch ciproxy builds**. Codemagic reads `codemagic.yaml` from the built branch: a branch without the stub has no such
    workflow, and the attempt fails as `invalid` (or, if Codemagic starts the build and then cannot read the file,
    `failed` without a result file, which the hub reports as `infra_error`, `setup`).
-5. `ciproxy providers --probe` calls `GET /apps/{id}` for each configured app.
+5. If a job declares `secrets`, add each as an **encrypted variable of the app**. Codemagic cannot bind a secret to one job,
+   so every job on that app can read it, but `ciproxy exec` gives a job only the secrets it declares. Hub-held `secrets:`
+   values are never sent to a hosted provider.
+6. `ciproxy providers --probe cm` calls `GET /apps/{id}` for each configured app (it does not check the workflows).
+
+## Operator duties
+
+Codemagic builds a **branch whose tip is the commit** (`RefTip`). If a branch on the remote already has that tip it is
+used and nothing is pushed. Otherwise the hub publishes `_ciproxy/<run-id>`, and only if the project has
+`ephemeral_refs: true` and a clean preflight. Then:
+
+- **Exclude `_ciproxy/**` from every Codemagic start condition** (branch patterns of triggers and webhooks) of the app, or
+  Codemagic starts an uninvited build on each ephemeral branch. The same goes for push-triggered workflows elsewhere on the
+  repository (for GitHub Actions: `on.push.branches-ignore: ['_ciproxy/**']`).
+- Or point `remote.url` at a dedicated CI mirror, or leave `ephemeral_refs` off so unpublished commits stay on workers.
+- The stub must be on the branch that gets built, including the ephemeral one: commit it to the branch the commit descends
+  from, so the pushed commit carries it.
+
+See [`docs/config.md`](../config.md#operator-duties-for-ephemeral-refs) and the limits in [Security](../security.md): the hub's
+scrubber catches only its own credentials and the declared secrets' base64 and URL-encoded forms, never other encodings, and
+the pre-publication scan is a high-signal filter, not a secret scanner.
 
 The stub contract the adapter relies on: the build gets the variables `CIPROXY_ATTEMPT`, `CIPROXY_JOB` and
 `CIPROXY_SHA` from the dispatch request and runs `ciproxy exec --expect-sha "$CIPROXY_SHA" --attempt

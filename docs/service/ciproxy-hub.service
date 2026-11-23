@@ -1,0 +1,39 @@
+# systemd unit for the ciproxy hub. Template: replace the placeholders, see README.md.
+#
+#   sudo install -m 0644 ciproxy-hub.service /etc/systemd/system/ciproxy-hub.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now ciproxy-hub
+#
+# Placeholders: the account `ciproxy`, the binary /usr/local/bin/ciproxy and the
+# config home /var/lib/ciproxy. The hub reads $CIPROXY_HOME/config.yaml and keeps
+# ciproxy.db, repos/, logs/ and artifacts/ in the same directory.
+
+[Unit]
+Description=ciproxy hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ciproxy
+Group=ciproxy
+Environment=CIPROXY_HOME=/var/lib/ciproxy
+# The hub expects `config.yaml` there. Tokens it refers to as env:NAME can be given
+# by an EnvironmentFile that only root can read (mode 0600), for example:
+#   EnvironmentFile=/etc/ciproxy/hub.env
+ExecStart=/usr/local/bin/ciproxy hub
+Restart=on-failure
+RestartSec=5
+# The hub shuts down gracefully on SIGTERM; clients and workers reconnect.
+TimeoutStopSec=30
+
+# The hub runs no job code, so it can be locked down. It shells out to git.
+StateDirectory=ciproxy
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/ciproxy
+
+[Install]
+WantedBy=multi-user.target
