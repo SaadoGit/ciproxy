@@ -147,6 +147,19 @@ type WorkerState struct {
 	LastSeenAt   int64      `json:"last_seen_at,omitempty"`
 }
 
+// ArtifactList is the body of GET /v1/runs/{id}/legs/{job}/artifacts: the
+// files of the leg's result attempt (§5.6). ciproxy-result.json is not listed.
+type ArtifactList struct {
+	Attempt   string     `json:"attempt"` // "" when the leg has no result attempt yet
+	Artifacts []Artifact `json:"artifacts"`
+}
+
+// Artifact is one file of an attempt, by slash-separated path.
+type Artifact struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+}
+
 // UsageAdjust is the body of POST /v1/providers/{id}/usage
 // (`providers --set-used ID=MIN`): sets used minutes of the current period.
 type UsageAdjust struct {

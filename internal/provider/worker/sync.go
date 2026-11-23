@@ -111,6 +111,10 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		case <-timer.C:
 			last = true
 		case <-ctx.Done():
+			// The hub is stopping (or the worker left). Never an empty 200: a
+			// worker must not count it as a successful sync and move its
+			// self-fence deadline (I6).
+			writeErr(w, http.StatusServiceUnavailable, wire.CodeUnavailable, "hub stopping")
 			return
 		}
 	}

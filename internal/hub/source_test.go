@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -364,7 +366,7 @@ func TestHub_ResultFileRefinesOutcome(t *testing.T) {
 			if _, hit, _ := h.db.LookupCache(context.Background(), "example-app", "fast", d.Legs[0].InputHash, h.clock.Now()); hit != (c.state == wire.AttemptPassed) {
 				t.Fatalf("cache entry %v for a %s attempt", hit, c.state)
 			}
-			var arts artifactList
+			var arts wire.ArtifactList
 			h.call("GET", "/v1/runs/"+r+"/legs/fast/artifacts", nil, &arts)
 			if len(arts.Artifacts) != c.listed {
 				t.Fatalf("listed %+v: the result file is not a user artifact", arts.Artifacts)
@@ -524,5 +526,30 @@ func TestJanitor_SweepsByRetentionOnly(t *testing.T) {
 	h.hub.sweep(context.Background())
 	if exists(filepath.Join(logs, first+".log")) {
 		t.Fatal("a log past retention.logs was kept")
+	}
+}
+
+// A client long-poll cut short because the hub stops (or the client left)
+// answers 503 unavailable, never an empty 200 a client would read as an answer.
+func TestAPI_CanceledLongPollAnswers503(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	sub := h.submitOnly(strings.Repeat("a", 40), "fast", "main", wire.RunFlags{})
+	v := h.run(sub.RunID).Version
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequestWithContext(ctx, "GET", fmt.Sprintf("/v1/runs/%s?wait=%d", sub.RunID, v), nil)
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { h.hub.Handler().ServeHTTP(rec, req); close(done) }()
+	time.Sleep(50 * time.Millisecond) // let the request reach its hold
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the long-poll did not end with its context")
+	}
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), string(wire.CodeUnavailable)) {
+		t.Fatalf("canceled long-poll = %d %q, want 503 unavailable", rec.Code, rec.Body.String())
 	}
 }

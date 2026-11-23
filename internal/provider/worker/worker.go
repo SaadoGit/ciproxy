@@ -225,6 +225,12 @@ func staleErr(w http.ResponseWriter, msg string) {
 // logged when given; callers pass nil where the error could come from a
 // secret resolver, whose text never reaches a log.
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, class string, err error) {
+	if r.Context().Err() != nil {
+		// The hub is stopping or the worker left mid-request; the store's
+		// guards kept state safe. Not an internal error, and never an empty 200.
+		writeErr(w, http.StatusServiceUnavailable, wire.CodeUnavailable, "hub stopping")
+		return
+	}
 	attrs := []any{"route", r.Pattern, "class", class}
 	if err != nil {
 		attrs = append(attrs, "err", err.Error())

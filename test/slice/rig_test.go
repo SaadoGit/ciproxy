@@ -453,18 +453,10 @@ func (c *client) readLog(runID, job string) string {
 	return ""
 }
 
-type artifactEntry struct {
-	Path string `json:"path"`
-	Size int64  `json:"size"`
-}
-
 // artifacts lists a leg's artifacts and downloads each one.
 func (c *client) artifacts(runID, job string) map[string]string {
 	c.t.Helper()
-	var list struct {
-		Attempt   string          `json:"attempt"`
-		Artifacts []artifactEntry `json:"artifacts"`
-	}
+	var list wire.ArtifactList
 	if err := c.getJSON(fmt.Sprintf("/v1/runs/%s/legs/%s/artifacts", runID, job), &list); err != nil {
 		c.t.Fatal(err)
 	}

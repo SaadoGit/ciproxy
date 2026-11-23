@@ -102,6 +102,8 @@ func (h *Hub) client(fn func(http.ResponseWriter, *http.Request) error) http.Han
 		case errors.Is(err, store.ErrNotFound), errors.Is(err, os.ErrNotExist):
 			writeErr(w, http.StatusNotFound, wire.CodeNotFound, "not found")
 		case r.Context().Err() != nil: // the client left or the hub is stopping
+			// Never an empty 200: a caller must not read a cut-short answer as success.
+			writeErr(w, http.StatusServiceUnavailable, wire.CodeUnavailable, "hub stopping")
 		default:
 			h.logf("hub: %s %s: %s", r.Method, r.URL.Path, h.scrubText(err.Error()))
 			writeErr(w, http.StatusInternalServerError, wire.CodeInternal, "internal error")
@@ -295,18 +297,6 @@ func (h *Hub) handleLog(w http.ResponseWriter, r *http.Request) error {
 	}
 }
 
-// artifactList is the body of GET …/artifacts: the files of the leg's
-// result attempt (§5.6). Provisional (C1 folds it into wire).
-type artifactList struct {
-	Attempt   string     `json:"attempt"`
-	Artifacts []artifact `json:"artifacts"`
-}
-
-type artifact struct {
-	Path string `json:"path"`
-	Size int64  `json:"size"`
-}
-
 func (h *Hub) resultAttempt(r *http.Request) (string, error) {
 	d, err := h.db.GetRun(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -324,14 +314,14 @@ func (h *Hub) handleArtifacts(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	out := artifactList{Attempt: id, Artifacts: []artifact{}}
+	out := wire.ArtifactList{Attempt: id, Artifacts: []wire.Artifact{}}
 	if id != "" {
 		list, err := h.files.ListArtifacts(id) // ciproxy-result.json is not listed
 		if err != nil {
 			return err
 		}
 		for _, a := range list {
-			out.Artifacts = append(out.Artifacts, artifact{Path: a.Path, Size: a.Size})
+			out.Artifacts = append(out.Artifacts, wire.Artifact{Path: a.Path, Size: a.Size})
 		}
 	}
 	writeJSON(w, http.StatusOK, out)

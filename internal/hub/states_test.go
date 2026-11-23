@@ -48,7 +48,7 @@ func TestHub_PassAndCacheHit(t *testing.T) {
 	if body, _ := h.log(r2, "fast", ""); body != "token *** ok\n" {
 		t.Fatalf("cached leg log %q", body)
 	}
-	var arts artifactList
+	var arts wire.ArtifactList
 	h.call("GET", "/v1/runs/"+r2+"/legs/fast/artifacts", nil, &arts)
 	if arts.Attempt != a1.ID || len(arts.Artifacts) != 1 || arts.Artifacts[0].Path != "out/app.bin" {
 		t.Fatalf("cached artifacts %+v", arts)

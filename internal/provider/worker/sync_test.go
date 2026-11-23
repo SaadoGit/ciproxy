@@ -1,9 +1,12 @@
 package worker
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"sync/atomic"
@@ -583,5 +586,35 @@ func TestChanged_CalledAfterCommits(t *testing.T) {
 	wantStatus(t, old.postLog(id2, 0, "late\n", false), http.StatusConflict, "stale log")
 	if e.changes.Load() != before {
 		t.Fatal("Changed called after a call that committed nothing")
+	}
+}
+
+// A sync held when the hub stops must not come back as an empty 200: a
+// worker would count it as a successful sync and move its self-fence
+// deadline (I6). It answers 503 unavailable.
+func TestSync_HeldSyncAnswers503WhenHubStops(t *testing.T) {
+	e := newEnv(t, wire.SyncHold)
+	w := e.worker(tokA, t0)
+	w.hello()
+	body, err := json.Marshal(w.syncReq(w.session, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequestWithContext(ctx, "POST", "/v1/worker/sync", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+tokA)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { e.srv.Handler().ServeHTTP(rec, req); close(done) }()
+	e.heldWaiter(provA, nil) // the sync is held
+	cancel()                 // the hub stops (its base context ends)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the held sync did not end with its context")
+	}
+	var eb wire.ErrorBody
+	if rec.Code != http.StatusServiceUnavailable || json.Unmarshal(rec.Body.Bytes(), &eb) != nil || eb.Code != wire.CodeUnavailable {
+		t.Fatalf("held sync on stop = %d %q, want 503 unavailable", rec.Code, rec.Body.String())
 	}
 }

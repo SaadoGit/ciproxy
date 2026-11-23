@@ -37,6 +37,7 @@ const (
 	CodeNotFound     ErrorCode = "not_found"    // 404
 	CodeTooLarge     ErrorCode = "too_large"    // 413: bundle or artifact over its cap
 	CodeInternal     ErrorCode = "internal"     // 500
+	CodeUnavailable  ErrorCode = "unavailable"  // 503: the hub is stopping; retry the request
 )
 
 // ErrorBody is the body of every non-2xx answer.
