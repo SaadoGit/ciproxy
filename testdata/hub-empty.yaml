@@ -1,0 +1,5 @@
+# A loopback hub with one client token and no providers (M1 smoke test).
+hub:
+  listen: 127.0.0.1:7878
+  clients:
+    - {name: dev, token: env:CIPROXY_TOKEN}
