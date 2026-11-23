@@ -48,23 +48,23 @@ func Hub(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "ciproxy hub: %v\n", err)
 		return hubExitUsage
 	}
-	var tokens []string
+	var clients []hub.Client
 	for _, c := range cfg.Hub.Clients {
 		tok, err := cfg.Resolve(c.Token) // its error never carries the value
 		if err != nil {
 			fmt.Fprintf(stderr, "ciproxy hub: client %s: %v\n", c.Name, err)
 			return hubExitUsage
 		}
-		tokens = append(tokens, tok)
+		clients = append(clients, hub.Client{Name: c.Name, Token: tok})
 	}
-	if err := serveHub(cfg, home, tokens, stdout, stderr); err != nil {
+	if err := serveHub(cfg, home, clients, stdout, stderr); err != nil {
 		fmt.Fprintf(stderr, "ciproxy hub: %v\n", err)
 		return hubExitFail
 	}
 	return 0
 }
 
-func serveHub(cfg *config.Config, home string, tokens []string, stdout, stderr io.Writer) (err error) {
+func serveHub(cfg *config.Config, home string, clients []hub.Client, stdout, stderr io.Writer) (err error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := os.MkdirAll(home, 0o700); err != nil {
@@ -99,13 +99,17 @@ func serveHub(cfg *config.Config, home string, tokens []string, stdout, stderr i
 	if err != nil {
 		return err
 	}
-	redact := append(append([]string(nil), tokens...), creds...)
+	var redact []string
+	for _, c := range clients {
+		redact = append(redact, c.Token)
+	}
+	redact = append(redact, creds...)
 	providers, workerHandler, err := registry.Build(registry.Deps{Config: cfg, Home: home, DB: db, Files: files,
 		Redact: redact, Changed: changed, Log: slog.New(slog.NewTextHandler(stderr, nil))})
 	if err != nil {
 		return err
 	}
-	h, err := hub.New(hub.Options{Config: cfg, Home: home, DB: db, Files: files, ClientTokens: tokens,
+	h, err := hub.New(hub.Options{Config: cfg, Home: home, DB: db, Files: files, Clients: clients,
 		Redact: redact, Providers: providers, WorkerHandler: workerHandler,
 		Logf: logf})
 	if err != nil {

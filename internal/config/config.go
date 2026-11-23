@@ -59,6 +59,7 @@ type Hub struct {
 	Clients        []HubClient `yaml:"clients"`
 	TLS            TLS         `yaml:"tls"`
 	InsecureListen bool        `yaml:"insecure_listen"` // allows a non-loopback listen without TLS
+	RequireTitle   bool        `yaml:"require_title"`   // refuses a submission without a title (R6-3)
 }
 
 // HubClient is one client token; every client is an administrator (§6.1).

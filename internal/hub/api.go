@@ -90,19 +90,30 @@ func (h *Hub) Serve(ctx context.Context, ln net.Listener) error {
 // shutdownGrace is how long Serve waits for connections to go idle on stop.
 var shutdownGrace = 5 * time.Second
 
+// clientKey carries the authenticated hub.clients name in a request context.
+type clientKey struct{}
+
+// clientName is the name of the client whose token authenticated the request.
+func clientName(ctx context.Context) string {
+	name, _ := ctx.Value(clientKey{}).(string)
+	return name
+}
+
 // client wraps a client route: bearer token compared in constant time
-// against every client token (§5.1), errors written as wire.ErrorBody.
+// against every client token (§5.1), errors written as wire.ErrorBody. The
+// matching client's name rides in the request context (clientName).
 func (h *Hub) client(fn func(http.ResponseWriter, *http.Request) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		match := 0
-		for _, t := range h.opt.ClientTokens {
-			match |= subtle.ConstantTimeCompare([]byte(tok), []byte(t))
+		who := -1
+		for i, c := range h.opt.Clients {
+			who = subtle.ConstantTimeSelect(subtle.ConstantTimeCompare([]byte(tok), []byte(c.Token)), i, who)
 		}
-		if !ok || tok == "" || match != 1 {
+		if !ok || tok == "" || who < 0 {
 			writeErr(w, http.StatusUnauthorized, wire.CodeUnauthorized, "missing or wrong client token")
 			return
 		}
+		r = r.WithContext(context.WithValue(r.Context(), clientKey{}, h.opt.Clients[who].Name))
 		err := fn(w, r)
 		var ae *apiError
 		switch {
@@ -145,7 +156,7 @@ func (h *Hub) handleSubmit(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	out, err := h.submit(r.Context(), in)
+	out, err := h.submit(r.Context(), clientName(r.Context()), in)
 	if err != nil {
 		return err
 	}
@@ -450,6 +461,7 @@ func unixOf(t time.Time) int64 {
 func runView(d store.RunDetail) wire.Run {
 	r := d.Run
 	out := wire.Run{ID: r.ID, Project: r.Project, Target: r.Target, Branch: r.Branch, Commit: r.CommitSHA,
+		Title: r.Title, Description: r.Description, Client: r.Client,
 		SourceState: r.SourceState, State: r.State, CancelReason: r.CancelReason, SupersededBy: r.SupersededBy,
 		Error: r.Error, Flags: r.Flags, Version: r.Version, CreatedAt: unixOf(r.CreatedAt), FinishedAt: unixOf(r.FinishedAt)}
 	for _, l := range d.Legs {

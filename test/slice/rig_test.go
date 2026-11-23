@@ -139,7 +139,7 @@ func (r *rig) start() {
 		providers = append(providers, r.extra()...)
 	}
 	h, err := hub.New(hub.Options{Config: r.cfg, Home: r.home, DB: r.db, Files: r.files,
-		ClientTokens: []string{clientToken}, Redact: []string{clientToken}, Providers: providers,
+		Clients: []hub.Client{{Name: "dev", Token: clientToken}}, Redact: []string{clientToken}, Providers: providers,
 		WorkerHandler: srv.Handler(), Logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)

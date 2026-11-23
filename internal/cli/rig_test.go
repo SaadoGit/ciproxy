@@ -143,11 +143,16 @@ type rig struct {
 	client *hubClient
 }
 
-func newRig(t *testing.T) *rig {
+// newRig starts the rig; hubYAML lines are added to the config's hub block.
+func newRig(t *testing.T, hubYAML ...string) *rig {
 	t.Helper()
 	home := t.TempDir()
 	path := filepath.Join(home, "config.yaml")
-	const yaml = "hub:\n  clients: [{name: dev, token: \"env:CIPROXY_TOKEN\"}]\nrouting: {queue_timeout: 1s}\nlimits: {bundle_max_mb: 64, artifact_max_mb: 16}\n"
+	yaml := "hub:\n  clients: [{name: dev, token: \"env:CIPROXY_TOKEN\"}]\n"
+	for _, l := range hubYAML {
+		yaml += "  " + l + "\n"
+	}
+	yaml += "routing: {queue_timeout: 1s}\nlimits: {bundle_max_mb: 64, artifact_max_mb: 16}\n"
 	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +174,7 @@ func newRig(t *testing.T) *rig {
 		Info: provider.Info{ID: "mock-1", Type: "mock", Trust: provider.TrustLocal, Priority: 50,
 			Ref: provider.RefReachable, Logs: provider.LogAfter},
 		Status: provider.Status{Platforms: []provider.Platform{{OS: "linux", Arch: "amd64"}}}, Vendor: vendor})
-	h, err := hub.New(hub.Options{Config: cfg, Home: home, DB: db, Files: files, ClientTokens: []string{testToken},
+	h, err := hub.New(hub.Options{Config: cfg, Home: home, DB: db, Files: files, Clients: []hub.Client{{Name: "dev", Token: testToken}},
 		Providers: []provider.Provider{prov}, Clock: fastClock{}, Logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)

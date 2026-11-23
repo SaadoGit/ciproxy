@@ -1,7 +1,47 @@
 package wire
 
+import (
+	"errors"
+	"fmt"
+	"unicode"
+)
+
 // Client ↔ hub DTOs (§5.1). Times are unix seconds on the hub's clock; 0
 // means unset.
+
+// Size limits of a run's registry texts (R6-3), in bytes.
+const (
+	MaxTitleBytes       = 120
+	MaxDescriptionBytes = 2000
+)
+
+// CheckRunTexts reports why a submission's title or description is refused:
+// the title is one line of at most MaxTitleBytes, the description at most
+// MaxDescriptionBytes, and neither carries a control character except '\n'
+// in the description. The error starts with "title:" or "description:".
+// Both `run` and the hub apply it; an empty text passes.
+func CheckRunTexts(title, description string) error {
+	switch {
+	case len(title) > MaxTitleBytes:
+		return fmt.Errorf("title: %d bytes, at most %d", len(title), MaxTitleBytes)
+	case hasControl(title, false):
+		return errors.New("title: must be one line without control characters")
+	case len(description) > MaxDescriptionBytes:
+		return fmt.Errorf("description: %d bytes, at most %d", len(description), MaxDescriptionBytes)
+	case hasControl(description, true):
+		return errors.New("description: control characters other than newline are not allowed")
+	}
+	return nil
+}
+
+func hasControl(s string, newlineOK bool) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) && !(newlineOK && r == '\n') {
+			return true
+		}
+	}
+	return false
+}
 
 // RunFlags are the per-run options of `run`; the store keeps them as
 // runs.flags_json.
@@ -21,6 +61,10 @@ type SubmitRequest struct {
 	Branch       string   `json:"branch"` // "" for detached HEAD
 	Target       string   `json:"target"` // job or group
 	Flags        RunFlags `json:"flags"`
+	// Title and Description say what the run is for (R6-3). Omitted when
+	// empty, so a submission without them is a v0.1 body.
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 // SubmitResponse answers POST /v1/runs.
@@ -38,6 +82,9 @@ type Run struct {
 	Target       string       `json:"target"`
 	Branch       string       `json:"branch"`
 	Commit       string       `json:"commit"`
+	Title        string       `json:"title"`       // redacted by the hub (R6-3)
+	Description  string       `json:"description"` // redacted by the hub
+	Client       string       `json:"client"`      // hub.clients[].name of the token that submitted
 	SourceState  SourceState  `json:"source_state"`
 	State        RunState     `json:"state"`
 	CancelReason CancelReason `json:"cancel_reason,omitempty"`

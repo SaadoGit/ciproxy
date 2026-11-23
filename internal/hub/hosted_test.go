@@ -135,7 +135,7 @@ func (h *hostedHarness) start() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hb, err := New(Options{Config: h.cfg, Home: h.home, DB: db, Files: files, ClientTokens: []string{testToken},
+	hb, err := New(Options{Config: h.cfg, Home: h.home, DB: db, Files: files, Clients: h.clients,
 		Redact: redact, Providers: h.provs, Clock: h.clock, Logf: t.Logf, StatusAPI: h.testStatusAPI()})
 	if err != nil {
 		t.Fatal(err)

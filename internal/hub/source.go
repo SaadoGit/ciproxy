@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -63,19 +64,30 @@ func (h *Hub) lockProject(project string) func() {
 	return m.Unlock
 }
 
-// submit is POST /v1/runs: idempotent per submission_id. A replay returns the
-// original run untouched and supersedes nothing (§4.6).
-func (h *Hub) submit(ctx context.Context, in wire.SubmitRequest) (wire.SubmitResponse, error) {
+// submit is POST /v1/runs from the client named client: idempotent per
+// submission_id. A replay returns the original run untouched, its texts
+// included, and supersedes nothing (§4.6).
+func (h *Hub) submit(ctx context.Context, client string, in wire.SubmitRequest) (wire.SubmitResponse, error) {
 	if in.SubmissionID == "" || in.Target == "" || !projectRe.MatchString(in.Project) || !shaRe.MatchString(in.Commit) {
 		return wire.SubmitResponse{}, errorf(http.StatusBadRequest, wire.CodeInvalid,
 			"submission_id, target, project ([a-z0-9-]+) and commit (full SHA) are required")
+	}
+	if h.cfg.Hub.RequireTitle && strings.TrimSpace(in.Title) == "" {
+		return wire.SubmitResponse{}, errorf(http.StatusBadRequest, wire.CodeInvalid,
+			"title: required by this hub (hub.require_title)")
+	}
+	if err := wire.CheckRunTexts(in.Title, in.Description); err != nil {
+		return wire.SubmitResponse{}, errorf(http.StatusBadRequest, wire.CodeInvalid, "%v", err)
 	}
 	if h.cfg.Projects[in.Project].CommitStatus.Provider != "" {
 		in.Flags.Report = true // §7.2: commit_status reports every run, a stored fact of the run
 	}
 	defer h.lockProject(in.Project)()
+	// The texts are stored redacted (§6.3); they never reach the job hash,
+	// the cache, supersede or dedupe.
 	run, created, err := h.db.SubmitRun(ctx, store.NewRun{ID: h.newID(), SubmissionID: in.SubmissionID,
-		Project: in.Project, Target: in.Target, Branch: in.Branch, CommitSHA: in.Commit, Flags: in.Flags, Now: h.clock.Now()})
+		Project: in.Project, Target: in.Target, Branch: in.Branch, CommitSHA: in.Commit, Flags: in.Flags,
+		Title: h.scrubText(in.Title), Description: h.scrubText(in.Description), Client: client, Now: h.clock.Now()})
 	if err != nil {
 		return wire.SubmitResponse{}, err
 	}

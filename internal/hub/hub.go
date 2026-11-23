@@ -53,9 +53,9 @@ type Options struct {
 	Home   string // config home: repos/<project>.git, artifacts/<attempt>/, the bundle spool
 	DB     *store.DB
 	Files  *fsstore.Store // opened at Home
-	// ClientTokens are the resolved hub.clients tokens; each is an
-	// administrator (§6.1).
-	ClientTokens []string
+	// Clients are the hub.clients entries, tokens resolved; each is an
+	// administrator (§6.1). A run records the Name of the one that submitted it.
+	Clients []Client
 	// Redact lists further credential values scrubbed from hosted logs and
 	// from stored error text, with the client tokens (§6.2, §6.3).
 	Redact    []string
@@ -68,6 +68,21 @@ type Options struct {
 	StatusAPI string
 	Clock     Clock                         // nil = SystemClock
 	Logf      func(format string, a ...any) // nil = discard; never given a credential
+}
+
+// Client is one hub.clients entry with its token resolved.
+type Client struct {
+	Name  string
+	Token string
+}
+
+// clientTokens are the resolved client tokens, in Options order.
+func (o Options) clientTokens() []string {
+	toks := make([]string, 0, len(o.Clients))
+	for _, c := range o.Clients {
+		toks = append(toks, c.Token)
+	}
+	return toks
 }
 
 // Hub is the control plane. Build it with New, then Start it.
@@ -115,7 +130,7 @@ func New(opt Options) (*Hub, error) {
 	if opt.Logf == nil {
 		opt.Logf = func(string, ...any) {}
 	}
-	red, err := scrub.New(append(append([]string{}, opt.ClientTokens...), opt.Redact...)...)
+	red, err := scrub.New(append(opt.clientTokens(), opt.Redact...)...)
 	if err != nil {
 		return nil, fmt.Errorf("hub: redactor: %w", err)
 	}

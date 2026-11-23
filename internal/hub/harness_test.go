@@ -32,7 +32,10 @@ import (
 // API through httptest. A restart is: stop the hub, open a new one over the
 // same database file and config home, with the same mock vendors.
 
-const testToken = "test-token-0"
+const (
+	testToken  = "test-token-0"
+	testClient = "laptop" // the hub.clients name of testToken
+)
 
 var linux = provider.Status{Platforms: []provider.Platform{{OS: "linux", Arch: "amd64"}}}
 
@@ -151,6 +154,9 @@ type harness struct {
 	worker http.Handler
 	repo   string // the client's repository
 	subs   int
+	// clients are the hub.clients entries; the harness calls as the first.
+	clients []Client
+	redact  []string // Options.Redact: configured secrets
 
 	db    *store.DB
 	files *fsstore.Store
@@ -163,13 +169,14 @@ type harness struct {
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	day := 24 * time.Hour
-	h := &harness{t: t, home: t.TempDir(), clock: newFakeClock(), repo: newRepo(t), cfg: &config.Config{
-		Routing: config.Routing{SpillThreshold: 0.85, SpillAfter: config.Duration(time.Minute),
-			QueueTimeout: config.Duration(30 * time.Minute)},
-		Retention: config.Retention{Logs: config.Duration(14 * day), Artifacts: config.Duration(7 * day),
-			Runs: config.Duration(90 * day), Cache: config.Duration(14 * day)},
-		Limits: config.Limits{BundleMaxMB: 64, ArtifactMaxMB: 64},
-	}}
+	h := &harness{t: t, home: t.TempDir(), clock: newFakeClock(), repo: newRepo(t),
+		clients: []Client{{Name: testClient, Token: testToken}}, cfg: &config.Config{
+			Routing: config.Routing{SpillThreshold: 0.85, SpillAfter: config.Duration(time.Minute),
+				QueueTimeout: config.Duration(30 * time.Minute)},
+			Retention: config.Retention{Logs: config.Duration(14 * day), Artifacts: config.Duration(7 * day),
+				Runs: config.Duration(90 * day), Cache: config.Duration(14 * day)},
+			Limits: config.Limits{BundleMaxMB: 64, ArtifactMaxMB: 64},
+		}}
 	t.Cleanup(h.stop)
 	return h
 }
@@ -213,8 +220,8 @@ func (h *harness) start() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hb, err := New(Options{Config: h.cfg, Home: h.home, DB: db, Files: files, ClientTokens: []string{testToken},
-		Providers: h.provs, WorkerHandler: h.worker, Clock: h.clock, Logf: t.Logf, StatusAPI: h.testStatusAPI()})
+	hb, err := New(Options{Config: h.cfg, Home: h.home, DB: db, Files: files, Clients: h.clients,
+		Redact: h.redact, Providers: h.provs, WorkerHandler: h.worker, Clock: h.clock, Logf: t.Logf, StatusAPI: h.testStatusAPI()})
 	if err != nil {
 		t.Fatal(err)
 	}

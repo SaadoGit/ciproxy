@@ -414,7 +414,7 @@ func (h *Hub) scanValues() (map[string]string, error) {
 	for _, c := range h.cfg.Hub.Clients {
 		errs = append(errs, add("hub.clients."+c.Name+".token", c.Token))
 	}
-	for i, v := range append(append([]string{}, h.opt.ClientTokens...), h.opt.Redact...) {
+	for i, v := range append(h.opt.clientTokens(), h.opt.Redact...) {
 		out[fmt.Sprintf("hub credential %d", i+1)] = v
 	}
 	return out, errors.Join(errs...)

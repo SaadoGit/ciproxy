@@ -86,7 +86,7 @@ providers:
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := hub.New(hub.Options{Config: cfg, Home: home, DB: db, Files: files, ClientTokens: tokens, Redact: tokens,
+	h, err := hub.New(hub.Options{Config: cfg, Home: home, DB: db, Files: files, Clients: []hub.Client{{Name: "dev", Token: testToken}}, Redact: tokens,
 		Providers: providers, WorkerHandler: workerHandler, Clock: clock, Logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)
