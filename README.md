@@ -24,7 +24,8 @@ make build                         # writes bin/ciproxy
 export PATH="$PWD/bin:$PATH"
 ```
 
-or straight from the module (`<rev>` is a commit SHA or a tag):
+or straight from the module (`<rev>` is a commit SHA or a tag; this needs the repository to be reachable at that module
+path):
 
 ```sh
 go install github.com/ciproxy/ciproxy/cmd/ciproxy@<rev>
