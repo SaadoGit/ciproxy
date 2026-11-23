@@ -190,11 +190,11 @@ Resolved after C2: `ciproxy worker` used to fail closed after ~8s when the `dock
 
 ## 9. M3 design-change notes (R6)
 
-### R6-2 (proposed, awaiting approval): store API for remote refs and the commit-status outbox
+### R6-2 (approved by the watchdog at `3abfca3`; implemented in U3.1): store API for remote refs and the commit-status outbox
 
 | | |
 |---|---|
 | Contract touched | The store API (frozen at C1). The DDL does **not** change: `remote_refs`, `runs.remote_json` and `legs.status_reported` already exist in §2.3; `api.go` says "remote_refs transitions and the commit-status outbox arrive in M3" |
-| Change (additive; each a named CAS transaction per I1, no IO inside) | `RecordRemote(runID, facts)` writes `runs.remote_json` (`reachable`, `tip`, `owned`, `push_block`) for an active run. `InsertRefIntent(runID, ref, sha, now)` creates the `intent` row before any push (guard: no row). `MarkRefPushed(runID)` intent → pushed. `MarkRefMoved(runID)` intent/pushed/deleting → moved. `BeginRefDelete(runID, now)` pushed → deleting only when the run is terminal **and** every attempt of the run is physically terminal (§5.4 Delete). `MarkRefDeleted(runID, now)` deleting → deleted. Reads: `RemoteRef(runID)`, `RemoteRefsIn(states…)` for the janitor (§5.4: owned rows only). Outbox: `PendingStatuses()` lists legs whose reported status differs from the state to report; `MarkStatusReported(legID, from, to)` CAS on the previous value (§7.2 commit status: posted after the transaction) |
+| Change (additive; each a named CAS transaction per I1, no IO inside) | `RecordRemote(runID, facts)` writes `runs.remote_json` (`reachable`, `tip`, `owned`, `push_block`) for an active run. `InsertRefIntent(runID, ref, sha, now)` creates the `intent` row before any push (guard: no row). `MarkRefPushed(runID)` intent → pushed. `MarkRefMoved(runID)` intent/pushed/deleting → moved. `BeginRefDelete(runID, now)` pushed → deleting only when the run is terminal **and** every attempt of the run is physically terminal **and** its artifacts are finalized (no passed or failed attempt with `artifacts_state` unset) (§5.4 Delete). `MarkRefDeleted(runID, now)` deleting → deleted. Reads: `RemoteRef(runID)`, `RemoteRefsIn(states…)` for the janitor (§5.4: owned rows only). Outbox: `PendingStatuses()` lists legs whose reported status differs from the state to report; `MarkStatusReported(legID, from, to)` CAS on the previous value (§7.2 commit status: posted after the transaction) |
 | Why | §5.4 and §7.2 need durable intent-before-push, guarded deletion (I7) and an at-least-once status outbox; none of it can be expressed with the M1 API |
 | Tests | One test per transition and guard, in `internal/store`, as for §4.1; `DeleteExpiredRuns` already respects `remote_refs` states |

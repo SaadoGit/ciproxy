@@ -14,7 +14,7 @@ Pinned: module `github.com/ciproxy/ciproxy` (changeable until the first public r
 | B4 | Stickiness is stateless: rendezvous hash of `(project, job, provider)` inside a priority tier. | No affinity table; routing is a pure function. |
 | B5 | Path filters only scope the result-cache key. No diff-base logic. | A docs-only commit hits the previous green; a first run always runs. |
 | B6 | Worker protocol is idempotent HTTP long-poll plus offset-addressed log append. No WebSocket. | Every reply is recomputed from durable state, so a lost reply needs no recovery code. |
-| B7 | Shell out to `git` (≥ 2.30) and `docker`. No go-git, Docker SDK, go-github, JWT or WebSocket module. | Four direct dependencies. |
+| B7 | Shell out to `git` (≥ 2.30; ≥ 2.31 when a project's `remote.token` is set, for `GIT_CONFIG_COUNT`) and `docker`. No go-git, Docker SDK, go-github, JWT or WebSocket module. | Four direct dependencies. |
 
 Invariants. Each one is a test target, and a change that breaks one is a design change.
 
@@ -611,7 +611,7 @@ Publication is per run, driven by the provider's `RefNeed`. The scheduler reques
 | `RefReachable` | Satisfied if any `origin` branch outside `_ciproxy/` contains the commit. No push, nothing to clean up. |
 | `RefTip` | Satisfied if a user branch tip equals the commit; that branch name is dispatched. The stub's `--expect-sha` guard catches a branch that moved. |
 | `RefOwnedTip`, or nothing above matched | Needs a hub-owned ref: requires `ephemeral_refs: true` and a clean preflight. |
-| Preflight | Over the blobs introduced by `rev-list --objects <sha> --not --remotes=origin`: exact values of every configured secret and provider token; about ten high-signal patterns (PEM and OpenSSH private-key headers, `AKIA…`, `ghp_` / `github_pat_`, `xox[baprs]-`); a filename denylist (`.env`, `*.pem`, `*.p8`, `*.p12`, `id_rsa*`). Scanning blobs covers merges and binaries. More than 200 unpublished commits or 256 MB of new blobs blocks. Override per run: `--skip-preflight`. |
+| Preflight | Over the blobs introduced by `rev-list --objects <sha> --not <every origin branch outside _ciproxy/>` (another hub's owned refs do not count as published, so their content is scanned again), and the messages of those commits: exact values of every configured secret and provider token; about ten high-signal patterns (PEM and OpenSSH private-key headers, `AKIA…`, `ghp_` / `github_pat_`, `xox[baprs]-`); a filename denylist (`.env`, `*.pem`, `*.p8`, `*.p12`, `id_rsa*`). Scanning blobs covers merges and binaries. More than 200 unpublished commits or 256 MB of new blobs blocks. Override per run: `--skip-preflight`. |
 | Push | Insert `remote_refs` (`intent`) first. Then `git push --force-with-lease=<ref>:` (must not exist) of `<sha>:refs/heads/_ciproxy/<run-id>`, credential in `GIT_CONFIG_*` env, never argv or URL. Then `pushed`. A lost reply is settled by `ls-remote`: tip equals the SHA ⇒ `pushed`; absent ⇒ push again; anything else ⇒ `moved`. |
 | Blocked | Preflight hit, no opt-in, or a rejected push (ruleset, or a commit touching workflow files without that permission) sets `push_block`. Providers that need the push leave this run's candidates; workers stay. The dispatch token is never widened to make a push pass. |
 | Delete | When the run is terminal **and** every attempt of the run is physically terminal **and** artifacts are fetched: `deleting`, then `git push --force-with-lease=<ref>:<sha> <remote> :<ref>`, then `deleted`. A ref that no longer points at `<sha>` becomes `moved` and is left alone (I7). |
@@ -756,5 +756,6 @@ One trusted operator. Every client token is an administrator of the hub; there i
 | R2 | The two `⚠ verify` list endpoints cannot isolate one build | Adapter returns `ErrUnsupported`; the attempt becomes `unknown`. Safe, at the price of operator attention. |
 | R3 | Xcode Cloud ref indexing exceeds 3 minutes | `ref_sync_timeout` is configuration; proven only by a live smoke. |
 | R4 | `setsid` escapes on Unix native jobs; Docker metadata shows env values | Declared boundary (§6.1); container mode and a dedicated account are the mitigations. |
+| R6 | An owned `_ciproxy/<run-id>` ref can be left on the remote, at the recorded commit, in two narrow races (a janitor pass racing a source task; a push left running across a hub crash landing after the janitor settled the row as `moved`) | Never a deletion of anything not owned (I7 holds); the leftover is visible and removable by the operator. |
 | R5 | A hub restart longer than 45s kills running worker jobs | Safe direction of I6. They retry under the normal rule. |
 | O1 | Module path and organization, release signing | Defaults pinned above; the owner may change them before the first public release. |
