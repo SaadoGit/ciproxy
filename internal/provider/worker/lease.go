@@ -269,26 +269,10 @@ func (s *Server) handleArtifact(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// errDiscard aborts a write on purpose.
-var errDiscard = errors.New("worker: upload discarded")
-
-type failingReader struct{}
-
-func (failingReader) Read([]byte) (int, error) { return 0, errDiscard }
-
-// removeArtifact deletes one uploaded file. fsstore has no single-file
-// removal; it does remove the file of any PutArtifact that fails, so a put of
-// the same name whose body fails at once removes it, through the same
-// os.Root confinement as every other artifact write.
+// removeArtifact deletes one uploaded file, through the same os.Root
+// confinement as every other artifact write.
 func (s *Server) removeArtifact(attempt, rel string) error {
-	_, err := s.opt.Files.PutArtifact(attempt, rel, failingReader{})
-	if errors.Is(err, errDiscard) {
-		return nil
-	}
-	if err == nil {
-		return errors.New("worker: an artifact removal wrote a file")
-	}
-	return err
+	return s.opt.Files.RemoveArtifact(attempt, rel)
 }
 
 // handleResult is POST /v1/leases/{id}/result: the typed result of §3.2. It

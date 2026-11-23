@@ -207,6 +207,30 @@ func (s *Store) OpenArtifact(attempt, rel string) (*os.File, error) {
 	return root.Open(rel)
 }
 
+// RemoveArtifact deletes one regular file of the attempt through its os.Root
+// (a symlink is refused, never followed). A file that does not exist is not an
+// error.
+func (s *Store) RemoveArtifact(attempt, rel string) error {
+	if err := checkRel(rel); err != nil {
+		return err
+	}
+	root, err := s.attemptRoot(attempt, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := noSymlinks(root, rel); err != nil {
+		return err
+	}
+	if err := root.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // RemoveArtifacts deletes the attempt's whole artifact directory.
 func (s *Store) RemoveArtifacts(attempt string) error {
 	if err := checkID(attempt); err != nil {
