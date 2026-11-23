@@ -201,11 +201,16 @@ func TestCredentials_AbsentEverywhere(t *testing.T) {
 		for i, p := range posts {
 			assertAbsent(t, fmt.Sprintf("worker log post %d", i), p, hubSecrets) // scrubbed at the worker's pipe
 		}
+		// The worker's pipe scrubber holds back trailing bytes that could
+		// begin one of the job secret's forms, so the post during the pause
+		// may end a character or two short of the first half: a post that
+		// carries the token's first quarter but not its second half is one
+		// the hub received in pieces.
 		for name, v := range map[string]string{"client token": h.client, "hosted token": ghaToken} {
-			half := []byte("SPLIT " + v[:len(v)/2])
+			head, rest := []byte("SPLIT "+v[:len(v)/4]), []byte(v[len(v)/2:])
 			split := false
 			for _, p := range posts {
-				if bytes.Contains(p, half) && !bytes.Contains(p, []byte(v)) {
+				if bytes.Contains(p, head) && !bytes.Contains(p, rest) {
 					split = true
 				}
 			}
@@ -270,37 +275,56 @@ func TestCredentials_AbsentEverywhere(t *testing.T) {
 }
 
 // TestSecret_ShortValueNeverReachesAJob is claim S3: a secret value under 6
-// bytes cannot be redacted, so it is refused where it is resolved: no
-// assignment carries it, and the leg ends errored without the job running.
+// bytes cannot be redacted, so it is refused wherever it is resolved. A hub
+// whose config already resolves to one refuses to start, naming the secret
+// without its value. A file: secret that shrinks under 6 bytes after the hub
+// started is refused when its job is dispatched: no assignment carries it,
+// and the leg ends errored without the job running.
 func TestSecret_ShortValueNeverReachesAJob(t *testing.T) {
-	short := randHex(t, 3)[:5]
-	// The leg's retry excludes the provider (class invalid), so the short
-	// queue timeout is what ends it.
-	h := startHub(t, hubOpts{extra: "routing: {queue_timeout: 3s}\nsecrets:\n  SHORT: {source: env:SEC_SHORT}\n",
-		hubEnv: []string{"SEC_SHORT=" + short}})
-	g := newRepo(t, "version: 1\nproject: example-app\njobs:\n  a:\n    secrets: [SHORT]\n    run: [\"echo a\"]\n")
-	w := h.fakeWorker("local")
-	w.hello()
-	runID := h.submit(g, "a")
-	deadline := time.Now().Add(45 * time.Second)
-	var r wire.Run
-	for time.Now().Before(deadline) {
-		reply := w.syncOnce()
-		for _, a := range reply.Assign {
-			t.Fatalf("lease %s was assigned with secrets %v: a 5-byte secret reached a worker", a.LeaseID, keys(a.Secrets))
+	t.Run("at hub start", func(t *testing.T) {
+		short := randHex(t, 3)[:5]
+		h := launchHub(t, hubOpts{extra: "secrets:\n  SHORT: {source: env:SEC_SHORT}\n",
+			hubEnv: []string{"SEC_SHORT=" + short}})
+		waitFor(t, 20*time.Second, "the hub to refuse its config", h.proc.exited)
+		stderr := h.proc.stderr.String()
+		if h.proc.exitCode() == 0 || !strings.Contains(stderr, "secrets.SHORT") || !strings.Contains(stderr, "shorter than 6 bytes") {
+			t.Fatalf("hub exit %d, stderr %q; want a refusal naming secrets.SHORT", h.proc.exitCode(), stderr)
 		}
-		if r = h.run(runID); r.State != wire.RunActive {
-			break
+		if strings.Contains(stderr+h.proc.stdout.String(), short) {
+			t.Fatalf("the hub's refusal echoes the secret's value")
 		}
-	}
-	if r.State != wire.RunErrored || len(r.Legs) != 1 || r.Legs[0].State != wire.LegErrored {
-		t.Fatalf("run = %s %+v, want errored with the leg errored", r.State, r.Legs)
-	}
-	for _, a := range r.Legs[0].Attempts {
-		if a.State != wire.AttemptInfraError || !strings.Contains(a.ErrMsg, "SHORT") || strings.Contains(a.ErrMsg, short) {
-			t.Errorf("attempt %s = %s %q, want infra_error naming SHORT without its value", a.ID, a.State, a.ErrMsg)
+	})
+	t.Run("shrunk after start", func(t *testing.T) {
+		short := randHex(t, 3)[:5]
+		// The leg's retry excludes the provider (class invalid), so the short
+		// queue timeout is what ends it.
+		h := startHub(t, hubOpts{extra: "routing: {queue_timeout: 3s}\nsecrets:\n  SHORT: {source: file:secrets/short.secret}\n",
+			homeFiles: map[string]string{"secrets/short.secret": randHex(t, 16) + "\n"}})
+		writeFile(t, filepath.Join(h.home, "secrets", "short.secret"), short+"\n", 0o600)
+		g := newRepo(t, "version: 1\nproject: example-app\njobs:\n  a:\n    secrets: [SHORT]\n    run: [\"echo a\"]\n")
+		w := h.fakeWorker("local")
+		w.hello()
+		runID := h.submit(g, "a")
+		deadline := time.Now().Add(45 * time.Second)
+		var r wire.Run
+		for time.Now().Before(deadline) {
+			reply := w.syncOnce()
+			for _, a := range reply.Assign {
+				t.Fatalf("lease %s was assigned with secrets %v: a 5-byte secret reached a worker", a.LeaseID, keys(a.Secrets))
+			}
+			if r = h.run(runID); r.State != wire.RunActive {
+				break
+			}
 		}
-	}
+		if r.State != wire.RunErrored || len(r.Legs) != 1 || r.Legs[0].State != wire.LegErrored {
+			t.Fatalf("run = %s %+v, want errored with the leg errored", r.State, r.Legs)
+		}
+		for _, a := range r.Legs[0].Attempts {
+			if a.State != wire.AttemptInfraError || !strings.Contains(a.ErrMsg, "SHORT") || strings.Contains(a.ErrMsg, short) {
+				t.Errorf("attempt %s = %s %q, want infra_error naming SHORT without its value", a.ID, a.State, a.ErrMsg)
+			}
+		}
+	})
 }
 
 func keys(m map[string]string) []string {

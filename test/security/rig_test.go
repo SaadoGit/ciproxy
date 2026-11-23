@@ -168,11 +168,12 @@ type workerDef struct {
 }
 
 type hubOpts struct {
-	workers   []workerDef // default: one "local" worker provider, trust local
-	providers string      // YAML list items appended to providers:
-	hubExtra  string      // YAML lines appended inside the hub: block (two-space indent)
-	extra     string      // YAML appended to config.yaml (top-level blocks)
-	hubEnv    []string    // extra environment of the hub process only
+	workers   []workerDef       // default: one "local" worker provider, trust local
+	providers string            // YAML list items appended to providers:
+	hubExtra  string            // YAML lines appended inside the hub: block (two-space indent)
+	extra     string            // YAML appended to config.yaml (top-level blocks)
+	hubEnv    []string          // extra environment of the hub process only
+	homeFiles map[string]string // path under the hub's home → content, written 0600 before it starts
 }
 
 type hub struct {
@@ -236,6 +237,16 @@ func tokenFile(id string) string {
 
 func startHub(t *testing.T, o hubOpts) *hub {
 	t.Helper()
+	h := launchHub(t, o)
+	h.addr = waitListening(t, h.proc)
+	h.url = "http://" + h.addr
+	return h
+}
+
+// launchHub writes the hub's home and starts `ciproxy hub` without waiting
+// for it to listen, so a test can also watch a hub that refuses to start.
+func launchHub(t *testing.T, o hubOpts) *hub {
+	t.Helper()
 	o = withDefaults(o)
 	root, home := newHome(t)
 	h := &hub{t: t, root: root, home: home, tokens: map[string]string{}}
@@ -247,11 +258,12 @@ func startHub(t *testing.T, o hubOpts) *hub {
 		}
 		h.tokens[w.id] = readToken(t, p)
 	}
+	for rel, content := range o.homeFiles {
+		writeFile(t, filepath.Join(home, rel), content, 0o600)
+	}
 	writeFile(t, filepath.Join(home, "config.yaml"), hubConfig("127.0.0.1:0", o), 0o600)
 	t.Cleanup(h.cleanup)
 	h.proc = startProc(t, "hub", home, append(append(baseEnv(), "CIPROXY_HOME="+home), o.hubEnv...), "hub")
-	h.addr = waitListening(t, h.proc)
-	h.url = "http://" + h.addr
 	return h
 }
 

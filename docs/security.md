@@ -65,8 +65,9 @@ Rules that hold for every credential:
   start. On Windows, file modes carry no unix permission bits and access is governed by ACLs, which ciproxy does not
   read: **the 0600 check is skipped on Windows**; protect those files with ACLs.
 - **Every credential must be at least 6 bytes.** A shorter value cannot be redacted (it would garble ordinary logs),
-  so it is refused where it is resolved: at start for tokens; for a job secret, when a lease would carry it, which ends
-  the attempt `infra_error` naming the secret (never its value).
+  so it is refused where it is resolved: at start for tokens and job secrets; for a job secret also when a lease would
+  carry it (a `file:` or `cmd:` value can change after start), which ends the attempt `infra_error` naming the secret
+  (never its value).
 - **Tokens are compared in constant time** (client tokens directly, worker tokens over their SHA-256), so neither
   content nor length leaks through timing. This is a property of the code (`internal/hub/api.go` `client`,
   `internal/provider/worker/worker.go` `auth`), checked by reading, not by a test.
@@ -203,7 +204,7 @@ From `DESIGN.md` §10, as they bear on security:
 | C10 | A literal credential in config is refused without being echoed | `internal/config` `TestConfig_LiteralCredentialRefusedWithoutEcho` |
 | S1 | A secret printed raw, base64 or URL-encoded is `***` in the public log, and a declared secret never leaves the worker in a log post | `TestCredentials_AbsentEverywhere/public_log`, `/split_across_log_posts`; `internal/scrub` `TestScrub_Base64AndURLEncodedForms` |
 | S2 | A hub credential split across two log posts is redacted whole, end to end | `TestCredentials_AbsentEverywhere/split_across_log_posts`; `internal/fsstore` `TestLog_SecretSpanningPosts` |
-| S3 | A secret under 6 bytes never reaches a worker; its leg ends errored, naming the secret without its value | `TestSecret_ShortValueNeverReachesAJob`; `internal/config` `TestConfig_ShortSecretRefused` |
+| S3 | A secret under 6 bytes never reaches a worker: a hub whose config resolves to one refuses to start, and one that shrinks later (a `file:` or `cmd:` source) ends its leg errored; both name the secret without its value | `TestSecret_ShortValueNeverReachesAJob`; `internal/config` `TestConfig_ShortSecretRefused` |
 | Z1 | A secret goes only to a zone its `min_trust` allows: a `private-vm` worker never receives a `local` secret, and its job ends `no_provider` | `TestSecret_MinTrustKeepsSecretOffLowerZone` |
 | P1 | The preflight blocks a push that carries a configured secret value, a private key, a denylisted file name, or a secret in a commit message, scanning merges and binaries; a hit keeps workers eligible | `internal/hub` `TestScan_BlocksConfiguredSecretValue`, `TestScan_BlocksPrivateKeyAndDenylistedFile`, `TestScan_BlocksSecretInCommitMessage`, `TestScan_CoversMergeAndBinaryBlobs`, `TestScan_HitKeepsWorkersEligible`; `internal/secretscan` |
 | P2 | The hub deletes only refs it recorded creating, and only at the recorded commit (I7) | `internal/hub` `TestRef_MovedRefNotDeleted`, `TestRef_JanitorIgnoresUnownedRefs`; `internal/gitx` `TestRemote_DeleteIfAtIsLeased` |

@@ -66,8 +66,8 @@ value that short cannot be scrubbed without mangling ordinary text. Generate lon
 hex characters).
 
 Where each reference is resolved: client, worker, provider and `remote` tokens when the process that uses them starts; a
-`secrets:` entry **when a job that declares it is leased**. There is no start-time check of `secrets:` values, so after
-changing one, run a job that uses it once.
+`secrets:` entry **both when `ciproxy hub` starts** (an unresolvable or too-short value stops it) **and again when a job
+that declares it is leased**, so a `file:` or `cmd:` value changed later is picked up, and refused then if it is invalid.
 
 ## `client`
 
