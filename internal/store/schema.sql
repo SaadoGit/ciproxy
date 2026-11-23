@@ -12,7 +12,9 @@ CREATE TABLE runs (
   flags_json TEXT NOT NULL DEFAULT '{}',       -- no_cache, no_supersede, provider, report, skip_preflight
   remote_json TEXT NOT NULL DEFAULT '{}',      -- reachable, tip, owned, push_block (§5.4)
   version INTEGER NOT NULL DEFAULT 0,          -- bumped by every transition; the long-poll key
-  created_at INTEGER NOT NULL, finished_at INTEGER);
+  created_at INTEGER NOT NULL, finished_at INTEGER,
+  title TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '',   -- redacted by the hub (R6-3)
+  client TEXT NOT NULL DEFAULT '');            -- hub.clients[].name of the submitting token
 CREATE INDEX runs_active ON runs(project, branch, target) WHERE state = 'active';
 
 CREATE TABLE legs (

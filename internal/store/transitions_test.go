@@ -5,6 +5,7 @@ package store
 //
 // §4.1 transitions
 //   SubmitRun ............ TestStore_SubmitRun_InsertsPending, TestStore_SubmitRun_ReadyGoesThroughMarkSourceReady,
+//                          TestStore_SubmitRun_StoresTextsAndClient (R6-3),
 //                          TestStore_SubmissionIDReplayReturnsOriginal (replay untouched, supersedes nothing)
 //   MarkSourceReady ...... TestStore_MarkSourceReady_InsertsLegsAndAdvances, TestStore_MarkSourceReady_RequiresPending,
 //                          TestStore_MarkSourceReady_SupersedesOlderByIDOrder,
@@ -121,6 +122,34 @@ func TestStore_SubmissionIDReplayReturnsOriginal(t *testing.T) {
 	}
 	if r := getRun(t, db, older.ID).Run; r.State != wire.RunActive {
 		t.Fatalf("older run %s after a replay, want still active", r.State)
+	}
+}
+
+func TestStore_SubmitRun_StoresTextsAndClient(t *testing.T) {
+	db, _ := openTemp(t)
+	in := runSpec("r1", job("a"))
+	in.Title, in.Description, in.Client = "fix the login flake", "agent session 4\nretry after rebase", "laptop"
+	run := submit(t, db, in)
+	got := getRun(t, db, "r1").Run
+	for _, r := range []Run{run, got} {
+		if r.Title != in.Title || r.Description != in.Description || r.Client != in.Client {
+			t.Fatalf("run = %+v, want the submitted title, description and client", r)
+		}
+	}
+	listed, err := db.ListRuns(testCtx(t), 10)
+	ok(t, err)
+	if len(listed) != 1 || listed[0].Title != in.Title || listed[0].Client != in.Client {
+		t.Fatalf("ListRuns = %+v", listed)
+	}
+
+	// A replay with other texts keeps the first submission's.
+	replay := runSpec("r2", job("a"))
+	replay.SubmissionID = in.SubmissionID
+	replay.Title, replay.Description, replay.Client = "other", "other", "phone"
+	again, created, err := db.SubmitRun(testCtx(t), replay)
+	ok(t, err)
+	if created || again.ID != "r1" || again.Title != in.Title || again.Description != in.Description || again.Client != in.Client {
+		t.Fatalf("replay = %+v created=%v, want r1 with its first texts", again, created)
 	}
 }
 

@@ -193,7 +193,8 @@ func prefixed(p, cols string) string {
 
 const (
 	runCols = "id, submission_id, project, target, branch, commit_sha, tree_sha, source_state, state, " +
-		"cancel_reason, superseded_by, error, flags_json, remote_json, version, created_at, finished_at"
+		"cancel_reason, superseded_by, error, flags_json, remote_json, version, created_at, finished_at, " +
+		"title, description, client"
 	legCols = "id, run_id, job, job_json, input_hash, cacheable, after_json, state, reason, attempt_id, " +
 		"result_attempt_id, excluded_provider, exit_code, status_reported, runnable_at, finished_at"
 	attemptCols = "id, leg_id, seq, provider_id, platform, state, cancel_requested_at, err_class, err_msg, " +
@@ -229,7 +230,7 @@ func (s *runScan) dest() []any {
 	r := &s.r
 	return []any{&r.ID, &r.SubmissionID, &r.Project, &r.Target, &r.Branch, &r.CommitSHA, &r.TreeSHA,
 		&r.SourceState, &r.State, &r.CancelReason, &s.supersededBy, &r.Error, &s.flags, &s.remote,
-		&r.Version, &s.created, &s.finished}
+		&r.Version, &s.created, &s.finished, &r.Title, &r.Description, &r.Client}
 }
 
 func (s *runScan) value() (Run, error) {

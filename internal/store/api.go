@@ -64,6 +64,9 @@ type Run struct {
 	Version      int64
 	CreatedAt    time.Time
 	FinishedAt   time.Time
+	Title        string // one line, redacted by the hub (R6-3)
+	Description  string // newlines allowed, redacted by the hub
+	Client       string // hub.clients[].name of the token that submitted
 }
 
 // Leg is a legs row. JobSpec is the decoded job_json.
@@ -234,6 +237,11 @@ type NewRun struct {
 	Branch       string
 	CommitSHA    string
 	Flags        wire.RunFlags
+	// Title, Description and Client are stored as given; the hub has checked
+	// and redacted them. A replayed submission_id keeps the first run's.
+	Title       string
+	Description string
+	Client      string
 	// Ready, when the commit is already pinned, makes the run ready in the
 	// same transaction (MarkSourceReady). Nil inserts the run pending.
 	Ready *SourceReady
@@ -258,8 +266,10 @@ func (db *DB) SubmitRun(ctx context.Context, in NewRun) (run Run, created bool, 
 			return fmt.Errorf("store: run flags: %w", err)
 		}
 		if _, err := t.exec(`INSERT INTO runs (id, submission_id, project, target, branch, commit_sha,
-			source_state, state, flags_json, created_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', 'active', ?, ?)`,
-			in.ID, in.SubmissionID, in.Project, in.Target, in.Branch, in.CommitSHA, string(flags), unix0(in.Now)); err != nil {
+			source_state, state, flags_json, created_at, title, description, client)
+			VALUES (?, ?, ?, ?, ?, ?, 'pending', 'active', ?, ?, ?, ?, ?)`,
+			in.ID, in.SubmissionID, in.Project, in.Target, in.Branch, in.CommitSHA, string(flags), unix0(in.Now),
+			in.Title, in.Description, in.Client); err != nil {
 			return err
 		}
 		t.touch(in.ID)
