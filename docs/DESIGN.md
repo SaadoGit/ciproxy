@@ -43,7 +43,7 @@ hosted runner: generated stub → `ciproxy exec <job>` → ciproxy-result.json (
 |---|---|---|
 | `hub` | Control-plane daemon | `--config` |
 | `worker` | Executor daemon; dials the hub; native or Docker | `--config` |
-| `run <job\|group>` | Submit, stream logs, fetch artifacts, exit with the result | `--detach --attach RUN --no-cache --no-supersede --dirty --provider ID --report --skip-preflight --out DIR --json` |
+| `run <job\|group>` | Submit, stream logs, fetch artifacts, exit with the result | `--detach --attach RUN --no-cache --no-supersede --dirty --provider ID --report --skip-preflight --out DIR --json --title TEXT --description TEXT` |
 | `exec <job>` | Run one job in the current checkout, no hub | `--expect-sha SHA --attempt ID --plan --out DIR` |
 | `status [run-id]` | Runs, legs, attempts, queue | `--json --watch` |
 | `cancel <run-id>` | Cancel a run | |
@@ -53,6 +53,8 @@ hosted runner: generated stub → `ciproxy exec <job>` → ciproxy-result.json (
 - `run` exit codes: `0` passed (cached included). Single job that failed: the job's own exit code (`1` when the provider cannot report one). Group that failed: `1`.
   ciproxy-originated: `64` usage or manifest, `69` hub unreachable, `70` infrastructure (errored, outcome unknown, artifact not retrievable), `75` no eligible provider within `queue_timeout`, `79` canceled or superseded, `130` interrupted.
 - An interrupt cancels the run only if this invocation submitted it without `--detach`. `--attach` never cancels.
+- `run --title TEXT` (one line, at most 120 bytes) and `--description TEXT` (at most 2000 bytes, newlines allowed) say what the run is for; `CIPROXY_RUN_TITLE` and `CIPROXY_RUN_DESCRIPTION` supply them when the flag is absent (a flag given empty still wins). A control character (other than `\n` in the description) or an oversize text exits `64` before anything is sent; so does a hub with `hub.require_title: true` refusing a submission without a title, naming `--title`. They are not inputs: the job hash, the cache, supersede and dedupe ignore them, and a replayed `submission_id` keeps the first submission's texts (R6-3).
+- `status` shows each run's title, truncated, at the end of its line; `status RUN` shows the title, the description and the submitting client; `--json` carries `title`, `description` and `client`.
 - `run --json`: logs go to stderr; stdout carries one final object `{run_id, state, exit_code, legs:[{job, state, reason, exit_code, provider, attempts, external_url, cached_from, artifacts:[…]}]}`. `state` disambiguates a job exit code that collides with a ciproxy code. In a group, each log line is prefixed `[<job>] `.
 - `init --local` writes a loopback hub, one worker and a client block with generated tokens into the config home, and refuses to overwrite. `CIPROXY_HOME` overrides `~/.ciproxy` for every subcommand.
 - Targets: `darwin/{arm64,amd64}`, `linux/{amd64,arm64}`, `windows/amd64`, each for hub, worker and client.
@@ -211,7 +213,7 @@ worker:                              # read by `ciproxy worker` on that machine 
 
 ### 2.3 SQLite DDL
 
-One writer handle (`MaxOpenConns = 1`, `BEGIN IMMEDIATE`) and one read pool. Pragmas ride the DSN so every connection gets them: `journal_mode(WAL)`, `foreign_keys(1)`, `busy_timeout(5000)`, `synchronous(NORMAL)`. Schema version in `PRAGMA user_version`. Times are unix seconds on the hub's clock.
+One writer handle (`MaxOpenConns = 1`, `BEGIN IMMEDIATE`) and one read pool. Pragmas ride the DSN so every connection gets them: `journal_mode(WAL)`, `foreign_keys(1)`, `busy_timeout(5000)`, `synchronous(NORMAL)`. Schema version in `PRAGMA user_version`, currently `2`: a fresh database is created at `2`, and a version-`1` (v0.1) database is moved to `2` by three `ALTER TABLE runs ADD COLUMN` (`title`, `description`, `client`) in one transaction (R6-3). No migration framework (W-M1). Times are unix seconds on the hub's clock.
 
 ```sql
 CREATE TABLE runs (
@@ -225,7 +227,9 @@ CREATE TABLE runs (
   flags_json TEXT NOT NULL DEFAULT '{}',       -- no_cache, no_supersede, provider, report, skip_preflight
   remote_json TEXT NOT NULL DEFAULT '{}',      -- reachable, tip, owned, push_block (§5.4)
   version INTEGER NOT NULL DEFAULT 0,          -- bumped by every transition; the long-poll key
-  created_at INTEGER NOT NULL, finished_at INTEGER);
+  created_at INTEGER NOT NULL, finished_at INTEGER,
+  title TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '',   -- redacted by the hub (R6-3)
+  client TEXT NOT NULL DEFAULT '');            -- hub.clients[].name of the submitting token
 CREATE INDEX runs_active ON runs(project, branch, target) WHERE state = 'active';
 
 CREATE TABLE legs (
@@ -551,7 +555,7 @@ Key `(project, branch, target)`. Applied inside `MarkSourceReady`, never at subm
 
 | Route | Caller | Purpose |
 |---|---|---|
-| `POST /v1/runs` | client | `{submission_id, project, commit, branch, target, flags}` → `{run_id, source: ready\|pending, have:[sha]}`. Idempotent per `submission_id`. |
+| `POST /v1/runs` | client | `{submission_id, project, commit, branch, target, flags, title?, description?}` → `{run_id, source: ready\|pending, have:[sha]}`. Idempotent per `submission_id` (a replay keeps the first texts). The hub sets the run's `client` to the `name` of the `hub.clients[]` entry whose token submitted; a body naming it is refused. `400 invalid` for a title over 120 bytes or with a control character, a description over 2000 bytes or with a control character other than `\n`, and, under `hub.require_title`, a missing title. Both texts are redacted (§6.3) before they are stored. Every run DTO carries `title`, `description` and `client`. |
 | `PUT /v1/runs/{id}/bundle` | client | Upload. `204` pinned and ready; `409 need_full`; `422 wrong_commit`. Idempotent. |
 | `GET /v1/runs/{id}?wait=VERSION` | client | Run, legs, attempts. Held until the version changes, at most 25s. |
 | `GET /v1/runs/{id}/legs/{job}/log?attempt=K&offset=N&follow=1` | client | Public log bytes from `N` (§5.5) |
@@ -660,7 +664,7 @@ One trusted operator. Every client token is an administrator of the hub; there i
 
 ### 6.3 Scrubbing and its limits
 
-`scrub.Writer` runs at the worker's output pipe and again at the hub's log sink. It replaces each secret value and its base64 and URL-encoded forms with `***`. The hub adds its own provider tokens for every log, hosted output included. Limits, stated in docs: other encodings and transformed values are not caught; values under 6 bytes cannot be configured at all; the preflight is a high-signal filter, not a secret scanner.
+`scrub.Writer` runs at the worker's output pipe and again at the hub's log sink. It replaces each secret value and its base64 and URL-encoded forms with `***`. The hub adds its own provider tokens for every log, hosted output included. A run's title and description pass through the same hub redactor before they are stored (R6-3). Limits, stated in docs: other encodings and transformed values are not caught; values under 6 bytes cannot be configured at all; the preflight is a high-signal filter, not a secret scanner.
 
 ### 6.4 Process containment precedes execution
 

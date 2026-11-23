@@ -46,6 +46,8 @@ a laptop's holds only `client:`.
 | `CIPROXY_HOME` | The config home. |
 | `CIPROXY_HUB_URL` | Overrides `client.hub`. |
 | `CIPROXY_TOKEN` | Overrides `client.token` (as `env:CIPROXY_TOKEN`). |
+| `CIPROXY_RUN_TITLE` | The title of every `ciproxy run` that has no `--title` (one line, at most 120 bytes). Set it once per agent session to say what its runs are for. |
+| `CIPROXY_RUN_DESCRIPTION` | The description of every `ciproxy run` that has no `--description` (at most 2000 bytes, newlines allowed). |
 
 **The client works without a `config.yaml`**: with `CIPROXY_TOKEN` set it talks to `CIPROXY_HUB_URL`, defaulting to
 `http://127.0.0.1:7878`. Without the file and without `CIPROXY_TOKEN` it exits `64` and suggests `ciproxy init --local`.
@@ -82,6 +84,12 @@ Read by `run`, `status`, `cancel` and `providers`.
 The client retries a transport failure or a `503 unavailable` (the hub is stopping) for up to 20 seconds, then reports the
 hub as unreachable (exit `69`).
 
+`ciproxy run --title TEXT --description TEXT` says what a run is for, and `status` shows the title next to the run. A
+flag that is absent falls back to `CIPROXY_RUN_TITLE` / `CIPROXY_RUN_DESCRIPTION`; a flag given empty still wins. The
+title is one line of at most 120 bytes, the description at most 2000 bytes with newlines allowed; any other control
+character is refused (exit `64`). The hub redacts both texts like a log before it stores them, and records which
+`hub.clients[]` entry submitted the run. The texts never change the job hash or the cache.
+
 ## `hub`
 
 | Key | Type | Default | Rule |
@@ -90,6 +98,7 @@ hub as unreachable (exit `69`).
 | `clients` | list | none | Each entry: `name` (required, unique) and `token` (secret ref, required). Every client is an **administrator** of the hub: there is no per-user authorization. |
 | `tls` | map | none | `cert` and `key` paths, **set together or not at all**. Used as written (a relative path is relative to the hub's working directory, not the config home). The key file must be mode `0600`; the hub refuses to start otherwise. |
 | `insecure_listen` | boolean | `false` | Allows a non-loopback listen without TLS. Use it only on a network you fully trust (for example, a private overlay). Tokens then travel in clear text. |
+| `require_title` | boolean | `false` | Refuses a submission without a title (`400 invalid`; `ciproxy run` exits `64` naming `--title`). Every run records the `name` of the client whose token submitted it, whatever this is set to. |
 
 With `tls` set the hub serves HTTPS. Point `client.hub` and `worker.hub` at an `https://` URL and, for a private
 certificate authority, give `client.ca` / `worker.ca`.
