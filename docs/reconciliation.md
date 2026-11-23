@@ -146,7 +146,7 @@ Everything below was decided while building M1 (units U1.0–U1.10) and is folde
 
 ## 8. M2 design-change notes (R6)
 
-### R6-1 (proposed, awaiting approval): a `lost` attempt is a `transient` infrastructure failure
+### R6-1 (approved by the watchdog at `1724a6e`; implemented): a `lost` attempt is a `transient` infrastructure failure
 
 | | |
 |---|---|
