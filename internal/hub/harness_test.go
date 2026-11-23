@@ -188,14 +188,17 @@ func (h *harness) restart() {
 	h.start()
 }
 
-// until advances the clock by step between checks of cond.
+// until advances the clock by step between checks of cond, at most 3000
+// times (so a test's simulated time stays bounded), and gives the hub up to
+// 30s of real time: on a loaded machine its goroutines run late, not wrong.
 func (h *harness) until(what string, step time.Duration, cond func() bool) {
 	h.t.Helper()
-	for i := 0; i < 3000; i++ {
+	deadline := time.Now().Add(30 * time.Second)
+	for i := 0; time.Now().Before(deadline); i++ {
 		if cond() {
 			return
 		}
-		if step > 0 {
+		if step > 0 && i < 3000 {
 			h.clock.Advance(step)
 		}
 		time.Sleep(2 * time.Millisecond)

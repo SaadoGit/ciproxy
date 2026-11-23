@@ -7,8 +7,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/ciproxy/ciproxy/internal/contain"
 )
@@ -93,11 +95,26 @@ func (j *journal) save() error {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(tmp, j.path)
+		err = renameRetry(tmp, j.path)
 	}
 	if err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("journal: %w", err)
 	}
 	return nil
+}
+
+// renameRetry is os.Rename, retried briefly on Windows. There a rename over an
+// existing file fails with "Access is denied" while any other handle has the
+// target open without delete sharing (a reader, an antivirus scan, the search
+// indexer). Failing the journal write would fail a job's start closed, so the
+// rename is retried for up to about a second before the error stands.
+func renameRetry(from, to string) error {
+	err := os.Rename(from, to)
+	for i, wait := 0, 5*time.Millisecond; err != nil && runtime.GOOS == "windows" && i < 10; i++ {
+		time.Sleep(wait)
+		wait = min(2*wait, 200*time.Millisecond)
+		err = os.Rename(from, to)
+	}
+	return err
 }

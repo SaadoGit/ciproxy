@@ -1,1 +1,5 @@
+# Text files are stored and checked out with LF on every platform: golden
+# files and fixtures are compared byte for byte, and Git for Windows checks
+# out CRLF by default (core.autocrlf=true).
+* text=auto eol=lf
 *.sh text eol=lf
