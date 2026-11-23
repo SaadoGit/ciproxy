@@ -24,7 +24,8 @@ type Deps struct {
 	Home   string // config home: repos/, logs/, artifacts/
 	DB     *store.DB
 	Files  *fsstore.Store
-	// Redact lists hub-held credential values scrubbed from every log.
+	// Redact lists hub-held credential values scrubbed from every log; Build
+	// adds the worker tokens it resolves.
 	Redact []string
 	// Changed wakes the hub's scheduler and long-poll waiters after a commit.
 	Changed func()
@@ -53,13 +54,17 @@ func Build(d Deps) ([]provider.Provider, http.Handler, error) {
 
 	var srv *worker.Server
 	if len(tokens) > 0 {
+		redact := append([]string(nil), d.Redact...)
+		for tok := range tokens {
+			redact = append(redact, tok)
+		}
 		srv = worker.NewServer(worker.Options{
 			DB:        d.DB,
 			Files:     d.Files,
 			ReposDir:  filepath.Join(d.Home, "repos"),
 			Tokens:    tokens,
 			Secret:    func(name string) (string, error) { return resolveSecret(cfg, name) },
-			Redact:    d.Redact,
+			Redact:    redact,
 			Retention: cfg.Retention,
 			Clock:     d.Clock,
 			Changed:   d.Changed,

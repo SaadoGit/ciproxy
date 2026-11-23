@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/ciproxy/ciproxy/internal/cli"
 )
 
 // version is stamped at build time with -ldflags "-X main.version=...".
@@ -13,7 +15,8 @@ var version = "dev"
 // exitUsage is the ciproxy exit code for usage errors and unimplemented commands.
 const exitUsage = 64
 
-// commands lists the subcommands of DESIGN §1. None is implemented yet.
+// commands lists the subcommands of DESIGN §1; the ones without a case in run
+// are not implemented yet.
 var commands = []string{"hub", "worker", "run", "exec", "status", "cancel", "providers", "init"}
 
 func main() {
@@ -32,6 +35,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "version":
 		fmt.Fprintf(stdout, "ciproxy %s\n", version)
 		return 0
+	case "hub":
+		return cli.Hub(args[1:], stdout, stderr)
 	default:
 		for _, c := range commands {
 			if c == cmd {

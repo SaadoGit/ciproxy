@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -18,7 +19,7 @@ import (
 	"github.com/ciproxy/ciproxy/internal/config"
 	"github.com/ciproxy/ciproxy/internal/fsstore"
 	"github.com/ciproxy/ciproxy/internal/hub"
-	"github.com/ciproxy/ciproxy/internal/provider"
+	"github.com/ciproxy/ciproxy/internal/provider/registry"
 	"github.com/ciproxy/ciproxy/internal/store"
 )
 
@@ -63,23 +64,6 @@ func Hub(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// hubDeps is what provider construction may use: the hub's database and
-// files, and Changed, which wakes the scheduler and the long-poll waiters
-// after a commit made outside the hub (the worker handler).
-type hubDeps struct {
-	DB      *store.DB
-	Files   *fsstore.Store
-	Changed func()
-}
-
-// buildProviders is the seam the orchestrator replaces at merge with the
-// provider registry and the worker protocol handler (U1.9). Until then the
-// hub runs with no provider: runs queue and end no_provider.
-func buildProviders(cfg *config.Config, deps hubDeps) ([]provider.Provider, http.Handler, error) {
-	_, _ = cfg, deps
-	return nil, nil, nil
-}
-
 func serveHub(cfg *config.Config, home string, tokens []string, stdout, stderr io.Writer) (err error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -103,13 +87,17 @@ func serveHub(cfg *config.Config, home string, tokens []string, stdout, stderr i
 			h.Changed()
 		}
 	}
-	providers, workerHandler, err := buildProviders(cfg, hubDeps{DB: db, Files: files, Changed: changed})
+	logf := func(format string, a ...any) { fmt.Fprintf(stderr, format+"\n", a...) }
+	// Hub-held credentials are scrubbed from every log and stored error text;
+	// the registry adds the worker tokens it resolves.
+	providers, workerHandler, err := registry.Build(registry.Deps{Config: cfg, Home: home, DB: db, Files: files,
+		Redact: tokens, Changed: changed, Log: slog.New(slog.NewTextHandler(stderr, nil))})
 	if err != nil {
 		return err
 	}
 	h, err := hub.New(hub.Options{Config: cfg, Home: home, DB: db, Files: files, ClientTokens: tokens,
-		Providers: providers, WorkerHandler: workerHandler,
-		Logf: func(format string, a ...any) { fmt.Fprintf(stderr, format+"\n", a...) }})
+		Redact: tokens, Providers: providers, WorkerHandler: workerHandler,
+		Logf: logf})
 	if err != nil {
 		return err
 	}

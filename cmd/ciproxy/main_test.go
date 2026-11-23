@@ -7,7 +7,7 @@ import (
 )
 
 func TestRun(t *testing.T) {
-	stubs := []string{"hub", "worker", "run", "exec", "status", "cancel", "providers", "init"}
+	stubs := []string{"worker", "run", "exec", "status", "cancel", "providers", "init"}
 	for _, cmd := range stubs {
 		t.Run(cmd, func(t *testing.T) {
 			var out, errb bytes.Buffer
@@ -22,6 +22,17 @@ func TestRun(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("hub is wired", func(t *testing.T) {
+		var out, errb bytes.Buffer
+		// A bad flag fails in flag parsing, before any config or file is read.
+		if got := run([]string{"hub", "--no-such-flag"}, &out, &errb); got != 64 {
+			t.Fatalf("exit = %d, want 64", got)
+		}
+		if strings.Contains(errb.String(), "not implemented") {
+			t.Fatalf("hub still a stub: %q", errb.String())
+		}
+	})
 
 	t.Run("version", func(t *testing.T) {
 		var out, errb bytes.Buffer
