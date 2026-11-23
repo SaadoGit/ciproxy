@@ -34,6 +34,7 @@ func (h *Hub) sweep(ctx context.Context) {
 		}
 		return err != nil
 	}
+	h.sweepRemoteRefs(ctx) // first: a run is deleted only once its owned ref is settled (§2.3)
 	if _, err := h.db.DeleteExpiredCache(ctx, now); fail("cache", err) {
 		return
 	}
