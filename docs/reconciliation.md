@@ -97,3 +97,49 @@ Facts not on the coordinator's verified list keep a `⚠ verify` tag in §7 (bil
 ## 6. What remains open
 
 Nothing architectural is contested between the reviewers. Three items are evidence gaps, not disagreements: the two list endpoints `Reconcile` uses on Xcode Cloud and Codemagic (if either cannot identify one build, that adapter returns `ErrUnsupported` and the attempt becomes `unknown`, which is already the designed safe path), Xcode Cloud ref indexing time (A3, live smoke only), and the Windows resume call on real runners (U2.3a, executed natively in CI).
+
+## 7. C1 fold-back: what M1 changed or settled in the provisional contracts
+
+Everything below was decided while building M1 (units U1.0–U1.10) and is folded into `DESIGN.md` where it changes a contract. From C1 on, these contracts change only through R6.
+
+### Contract changes (now in DESIGN)
+
+| # | Change | Where | Why |
+|---|---|---|---|
+| D6 | Minimum Go 1.26 | §1 pins, `go.mod` | Current `modernc.org/sqlite` and `x/sys` need it; Go 1.24 is past support |
+| D7 | Registry is `internal/provider/registry`, not `provider/registry.go` | §1 layout, §3 | It imports the adapters, which import `provider`: a cycle otherwise |
+| C1-1 | Index `attempts_external (provider_id, external_id)` and `store.ExternalIDOwners` | §2.3 | §3.3 drops reconcile candidates owned by another attempt; a scan cannot cover every owner |
+| C1-2 | Hub IDs are monotonic within the process, seeded from the newest run ID | §2.3 | Same-millisecond IDs (always under a test clock) must still sort by creation: supersede and FIFO depend on it |
+| C1-3 | `wire.Result.Artifacts` on the worker result POST; absent ⇒ `incomplete` | §3.2 | A refused upload must not yield a cached green |
+| C1-4 | Vendor `passed` + result file `failed`/`timeout` ⇒ `failed`; + `sha_mismatch` ⇒ `infra_error` | §3.2 table | The table left the case open; a stub that swallows `exec`'s exit would otherwise be a false green |
+| C1-5 | `POST /v1/leases/{id}/logs?offset=N&complete=1` is the worker's final log post | §5.1, §5.5 | Bytes the hub's redactor holds back exist only on the worker; the result POST cannot flush them |
+| C1-6 | `SendLease`/`RenewLease` never lower `lease_expires_at` | §5.5 | An older, released sync's reply can be computed after a newer one (I6) |
+| C1-7 | `503 unavailable` (`wire.CodeUnavailable`) for a request the hub cuts short while stopping, on worker and client routes | §5.1 | The slice proof (U1.10) found held syncs answering an empty `200` on shutdown: a worker would count it as a successful sync and move its self-fence deadline (I6) |
+| C1-8 | `wire.ArtifactList{attempt, artifacts:[{path, size}]}` is the body of the artifacts list route | §5.1 | It existed only as a hub-private type |
+
+### Settled where DESIGN was silent (no contract text changed)
+
+| Area | Decision |
+|---|---|
+| Vocabularies | Run/leg/attempt states, reasons, err classes live in `wire` (client and store share one definition). `wire.ErrClass` adds `source_mismatch` and `setup` to the five adapter classes |
+| Manifest | `Job.Name` carried in the effective job (and its hash). Built-in defaults: `timeout 30m`, `workspace clean`, `retry infra`, `min_trust hosted-ci`, `dedupe true`. `retry: never` silently forces `dedupe false`. `container` implies `requires.docker`. Job and group names `[A-Za-z0-9][A-Za-z0-9_-]*` (they become workspace path segments). `InputHash` layout: sha256 of `"v2" 0 project 0 job 0 jobHash 0 scopedTree` |
+| Config | A hosted provider above `hosted-ci` is an error (not clamped). Every credential (`token`, keys, `secrets.*`, `remote.token`) must be a ref, and every resolved credential under 6 bytes is refused. `file:` refs are relative to the config home; `cmd:` has a 30s timeout. `commit_status.provider` must be a `github-actions` provider. Durations accept a `d` suffix |
+| Store | Times are `time.Time`, unix seconds in SQLite, zero = NULL. A stale fenced result only records `err_msg`; the leg's own outcome stands. Supersede counts only a *ready* newer run. Retention never deletes a run with a live attempt, and deletes cache entries of the runs it deletes. An `unknown` attempt bills its own reservation as an estimate. `SendLease` refuses a cancel-requested attempt (its claim-time expiry finalizes it lost). Leg `failed (timeout)` when the timeout backstop cancel ended it |
+| Router / quota | Provider ID breaks ties after `hrw`. Empty os/arch in `requires` matches any. `Est` rounds up to whole minutes like `Billed` |
+| gitx | The user's working tree is read with the user's git config (`IsDirty`, `Snapshot`); hub and worker repositories are hermetic. `PinIfPresent` pins without a bundle (§5.3 step 4). Empty-bundle case falls back to a full bundle |
+| scrub / fsstore | Artifact caps (bytes, 2000 files) apply to an attempt's total, on upload as well as unzip. Overlapping secret matches merge into one `***` |
+| Worker protocol | The result route finalizes the attempt; the hub runner treats its own later `ErrStale` (finalize or `MarkDispatched`) as done. Sync hold ≤ 10s (`wire.SyncHold`) — the I6 margin is 60 − 45 = 15s. Foreign leases answer 409, not 403. A reply whose only news is cancels the worker already listed is held. Worker-backed providers are recognised by `Info.Ref == RefNone`, never by type |
+| Hub | A dispatch with no successful `Reconcile` answer in the window is `unknown`, never "not created". `queue_timeout` errors a leg only when no provider passes the filters. Every finalize of a metered provider passes the billing period, `unknown` included. Wall time falls back to stored `started_at` when the vendor omits it. An undefined secret name fails the run with `manifest`. The janitor removes files by retention age only and keeps any file an unexpired cache entry serves |
+| Smoke | M1 smoke token is `test-token-0`, not `test` (the 6-byte rule) |
+| Client (M2) | A `409 stale` on `PUT …/bundle` means the run was superseded (or ended) while pending: the CLI reports it as superseded (exit 79), not as an upload failure (slice finding F3) |
+
+### Advisory size (W4) at or above +50%, with the answer to "what is it doing that the design did not expect?"
+
+| Package | Lines / budget | Answer |
+|---|---|---|
+| store | 1560 / 650 | ~420 lines are U1.0's types and signatures; the rest is 41 methods (the transitions beyond §4.1 the design implies: health, workers, retention), SQL text and scanners for 8 row types |
+| config | 652 / 300 | Types for every block of §2.2 (providers are the union of four types' keys), per-key validation with field paths, three secret-ref schemes with the 0600 check, defaults |
+| fsstore | 496 / 250 | Log cursor healing (`ApplyChunk`), symlink-safe artifact walk, caps on upload and unzip, single-file removal |
+| provider/worker | 990 / 400 | Sessions and held syncs, five fenced routes, log intake through the redactor, result → outcome mapping, the adapter; the review added the upload re-check, the 5xx log and the `Changed` hook |
+| mock (test only) | 447 / 200 | The fault knobs the hub's recovery tests need |
+| hub | 1944 / 1300 | +49.5%, just under the line; no dead code found by the reviewer |

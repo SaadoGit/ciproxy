@@ -66,7 +66,8 @@ internal/store/                SQLite open/migrate and the named transitions (on
 internal/fsstore/              attempt-scoped files: redacted logs with cursors, artifacts under os.Root, safe unzip
 internal/hub/                  api.go scheduler.go attempt.go source.go remote.go status.go janitor.go
 internal/router/  internal/quota/        pure: no IO, clock passed in
-internal/provider/             provider.go errors.go registry.go httpx.go
+internal/provider/             provider.go errors.go httpx.go
+internal/provider/registry/    builds the configured providers (its own package: it imports the adapters, C1 note D7)
 internal/provider/providertest/          conformance suite every adapter runs
 internal/provider/{worker,githubactions,xcodecloud,codemagic,mock}/
 internal/wire/                 JSON DTOs: client↔hub, worker↔hub, result file
@@ -254,6 +255,7 @@ CREATE TABLE attempts (
   created_at INTEGER NOT NULL, started_at INTEGER, finished_at INTEGER, UNIQUE (leg_id, seq));
 CREATE UNIQUE INDEX attempts_one_live ON attempts(leg_id) WHERE state IN ('dispatching','running');
 CREATE INDEX attempts_live ON attempts(provider_id) WHERE state IN ('dispatching','running');
+CREATE INDEX attempts_external ON attempts(provider_id, external_id) WHERE external_id != '';   -- §3.3: drop foreign reconcile candidates
 
 CREATE TABLE remote_refs (                      -- refs this hub created; the only refs it may delete
   run_id TEXT PRIMARY KEY REFERENCES runs(id), ref TEXT NOT NULL, sha TEXT NOT NULL,
@@ -284,7 +286,7 @@ CREATE TABLE workers (
 ```
 
 Logs and artifacts are files, never rows. A run row is deleted by retention only after its `remote_refs` row is `deleted` or `moved`.
-IDs are 26-char time-sortable base32 (48-bit ms + 80 random bits, no dependency); ID order is creation order.
+IDs are 26-char time-sortable base32 (48-bit ms + 80 random bits, no dependency); ID order is creation order. The hub generates them monotonically (strictly increasing within the process, seeded from the newest run ID at start), so IDs made in the same millisecond still sort by creation.
 
 ## 3. Provider interface
 
@@ -381,7 +383,7 @@ var ErrUnsupported, ErrNotFound error
 ```
 
 Every DTO carries snake_case JSON tags: `Handle` is persisted, and the v0.2 plugin protocol is a transcription of these types (§8.1).
-A new provider is one package plus one line in `registry.go`, and it must pass `providertest`.
+A new provider is one package plus one case in `internal/provider/registry`, and it must pass `providertest`.
 
 ### 3.1 Attempt runner (`hub/attempt.go`): the only caller of adapters
 
@@ -402,12 +404,14 @@ One goroutine per live attempt, started after the claim commits and again for ev
  "outcome":"passed|failed|timeout|sha_mismatch","exit_code":0,"started_at":0,"finished_at":0}
 ```
 
-The worker posts the same object on its result route. For `ResultFile` providers the hub resolves the outcome in one place, never from a step name or a process exit code:
+The worker posts the same object on its result route, plus `"artifacts": "complete"|"incomplete"` (every upload accepted, or not); absent or unknown means `incomplete`, so an omission can never be cached. For `ResultFile` providers the hub resolves the outcome in one place, never from a step name or a process exit code:
 
 | Vendor phase | Result file | Attempt outcome |
 |---|---|---|
 | `passed` | absent, or matching attempt and commit | `passed` |
 | `passed` | names another attempt or commit | `infra_error` (`source_mismatch`) |
+| `passed` | `failed` or `timeout` (a stub that swallowed `exec`'s exit) | `failed` with its `exit_code`; never cached |
+| `passed` | `sha_mismatch` | `infra_error` (`source_mismatch`) |
 | `failed` | `failed` or `timeout` | `failed` with its `exit_code` (a script that exits 86 is an ordinary failure) |
 | `failed` | `sha_mismatch` | `infra_error` (`source_mismatch`) |
 | `failed` | absent | `infra_error` (`setup`): checkout or install broke before the job ran |
@@ -551,16 +555,16 @@ Key `(project, branch, target)`. Applied inside `MarkSourceReady`, never at subm
 | `PUT /v1/runs/{id}/bundle` | client | Upload. `204` pinned and ready; `409 need_full`; `422 wrong_commit`. Idempotent. |
 | `GET /v1/runs/{id}?wait=VERSION` | client | Run, legs, attempts. Held until the version changes, at most 25s. |
 | `GET /v1/runs/{id}/legs/{job}/log?attempt=K&offset=N&follow=1` | client | Public log bytes from `N` (§5.5) |
-| `GET /v1/runs/{id}/legs/{job}/artifacts[/{path}]` | client | List or download from `result_attempt_id` |
+| `GET /v1/runs/{id}/legs/{job}/artifacts[/{path}]` | client | List (`{attempt, artifacts:[{path, size}]}`) or download from `result_attempt_id` |
 | `POST /v1/runs/{id}/cancel` | client | Cancel |
 | `GET /v1/status`, `POST /v1/providers/{id}/probe`, `POST /v1/providers/{id}/usage` | client | Status, probe, ledger adjustment |
 | `POST /v1/worker/sync` | worker | Session, heartbeat, lease states in; assignments and cancels out. Held at most 10s. |
 | `GET /v1/leases/{id}/bundle?have=SHA…` | worker | Incremental bundle for the lease's commit |
-| `POST /v1/leases/{id}/logs?offset=N` | worker | Append at raw offset `N`; always answers the acknowledged raw offset |
+| `POST /v1/leases/{id}/logs?offset=N[&complete=1]` | worker | Append at raw offset `N`; always answers the acknowledged raw offset. `complete=1` marks the final post: the hub flushes its redactor tail |
 | `PUT /v1/leases/{id}/artifacts/{path}` | worker | Upload into the attempt's directory; path confined, size capped |
 | `POST /v1/leases/{id}/result` | worker | The typed result of §3.2; idempotent |
 
-Client tokens have full control. A worker token reaches only the sync route and leases of its own provider ID, and every lease route also requires the current session epoch (`X-Ciproxy-Session`); anything else is `409 stale`. Tokens are compared in constant time. A non-loopback `listen` without TLS is refused unless `insecure_listen: true`. The server never holds a response longer than 25s, and never after its first body byte.
+A request the hub cuts short because it is stopping answers `503 unavailable`, never an empty `200`. Client tokens have full control. A worker token reaches only the sync route and leases of its own provider ID, and every lease route also requires the current session epoch (`X-Ciproxy-Session`); anything else is `409 stale`. Tokens are compared in constant time. A non-loopback `listen` without TLS is refused unless `insecure_listen: true`. The server never holds a response longer than 25s, and never after its first body byte.
 
 ### 5.2 Worker protocol: sessions, fenced leases, recovery
 
@@ -620,7 +624,7 @@ Operator duties, stated in docs and by `init`: exclude `_ciproxy/**` from every 
 - One file per attempt, `logs/<attempt>.log`, holding redacted bytes only. Two cursors in `attempts`: `raw_input_offset` (worker bytes accepted) and `public_log_bytes` (file length committed).
 - Worker push: the worker spools its own scrubbed output to `work/logs/<lease>.log` and posts chunks at raw offsets, about once a second. The hub feeds its redactor (hub tokens, and the job's secrets again), appends the emitted bytes, `fsync`s, then `AcceptLog` commits both cursors, then answers.
 - The acknowledged raw offset excludes bytes the redactor is still holding back as a possible secret prefix. Cut points fall only outside a match, so a fresh redactor started at the cursor produces the same continuation.
-- A wrong offset gets `409` with the acknowledged offset; the worker rewinds its spool to it. After a hub restart the file is truncated to `public_log_bytes` and the worker replays from `raw_input_offset`: no gap, no duplicate. The result POST flushes the redactor tail and sets `log_complete`.
+- A wrong offset gets `409` with the acknowledged offset; the worker rewinds its spool to it. After a hub restart the file is truncated to `public_log_bytes` and the worker replays from `raw_input_offset`: no gap, no duplicate. The worker's final log post carries `complete=1`, re-sending the bytes the hub held back, and the hub flushes the redactor tail; the result POST then sets `log_complete`. A lease expiry is never moved earlier by a later-computed reply (`SendLease`/`RenewLease` keep the maximum).
 - Hosted pull (`LogAfter`): `StreamLogs` writes through the same redactor. Cursors commit once, at the end; a crash truncates to zero and fetches again from the same handle.
 - Client read: `?attempt=K&offset=N&follow=1` returns at once if bytes exist, else waits at most 25s. Headers: `X-Ciproxy-Attempt`, `X-Ciproxy-Next-Offset`, `X-Ciproxy-Complete: true|false`, `X-Ciproxy-Latest-Attempt`. `run` loops by offset, and on a retry prints a separator and continues with the new attempt from offset 0.
 
