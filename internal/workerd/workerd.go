@@ -465,11 +465,15 @@ func (w *worker) sample() wire.WorkerLoad {
 		return w.load
 	}
 	minMem := int64(w.opt.MinFreeMemMB)
+	// max_cpu 1 turns the CPU check off: the sample never exceeds 1, so
+	// "at or above 1" would refuse work exactly when the host is saturated,
+	// which is not what an operator setting the maximum asks for.
+	cpuOff := w.opt.MaxCPU >= 1
 	acc := w.load.Accepting
 	switch {
-	case s.CPU >= w.opt.MaxCPU || s.MemFreeMB < minMem:
+	case (!cpuOff && s.CPU >= w.opt.MaxCPU) || s.MemFreeMB < minMem:
 		acc = false
-	case s.CPU < w.opt.MaxCPU*resumeCPU && s.MemFreeMB >= minMem+minMem/4:
+	case (cpuOff || s.CPU < w.opt.MaxCPU*resumeCPU) && s.MemFreeMB >= minMem+minMem/4:
 		acc = true
 	}
 	w.load = wire.WorkerLoad{CPU: s.CPU, MemFreeMB: s.MemFreeMB, DiskFreeMB: s.DiskFreeMB, Accepting: acc}

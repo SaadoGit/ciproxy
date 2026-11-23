@@ -292,7 +292,7 @@ worker:
 | `slots` | `1` | At least `1`. How many jobs run at once. The hub does the slot counting. |
 | `tags` | none | Labels a job can require with `requires.tags` (`xcode`, `android-sdk` …). |
 | `work_dir` | `work` | Relative to the config home unless absolute. Holds mirrors, checkouts, caches, the log spool and the lease journal. |
-| `max_cpu` | `0.85` | In `(0, 1]`. The CPU load fraction from which the worker **stops accepting new jobs**: the 1-minute load average divided by the number of CPUs on Linux and macOS, the busy fraction of CPU time on Windows, never above 1. |
+| `max_cpu` | `0.85` | In `(0, 1]`; `1` turns the CPU check off. The CPU load fraction from which the worker **stops accepting new jobs**: the 1-minute load average divided by the number of CPUs on Linux and macOS, the busy fraction of CPU time on Windows, never above 1. |
 | `min_free_mem_mb` | `2048` | Not negative. Free memory below which the worker stops accepting. |
 
 ### Load thresholds: a worker that has stopped accepting
@@ -313,8 +313,8 @@ ciproxy providers --probe mac-1    # prints "accepting false" (or true) among th
 ciproxy providers --json           # worker.load: {cpu, mem_free_mb, disk_free_mb, accepting}
 ```
 
-The plain table of `status` and `providers` does **not** show `accepting`; use `--probe` or `--json`. On a shared or busy
-machine either raise `max_cpu` (it cannot exceed `1`) or lower `min_free_mem_mb`, then restart the worker. A busy
+The plain `providers` table shows `NOT accepting (cpu …, mem free … MB)` for such a worker. On a shared or busy machine
+either set `max_cpu: 1` (no CPU limit) or lower `min_free_mem_mb`, then restart the worker. A busy
 development laptop at a 1-minute load above 0.85 per core, which is common during builds, will hold new runs until the load
 falls.
 

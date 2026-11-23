@@ -145,6 +145,25 @@ func TestWorker_RewindsSpoolOn409(t *testing.T) {
 	}
 }
 
+// max_cpu 1 turns the CPU check off: a saturated host (the sample is capped at
+// 1) still accepts, and only the memory floor applies.
+func TestWorker_MaxCPUOneDisablesTheCPUCheck(t *testing.T) {
+	h := newFakeHub(t)
+	opt := h.opts(t, t.TempDir())
+	opt.MaxCPU = 1
+	opt.Load = func(string) (sysload.Sample, error) {
+		return sysload.Sample{CPU: 1, MemFreeMB: 8192, DiskFreeMB: 80000}, nil
+	}
+	startWorker(t, opt)
+	eventually(t, "two syncs", func() bool { syncs, _, _, _ := h.snapshot(); return len(syncs) >= 2 })
+	syncs, _, _, _ := h.snapshot()
+	for i, s := range syncs[:2] {
+		if !s.req.Load.Accepting {
+			t.Fatalf("sync %d at CPU 1.0 with max_cpu 1: accepting = false, want true", i)
+		}
+	}
+}
+
 func TestWorker_NotAcceptingUnderLoad(t *testing.T) {
 	h := newFakeHub(t)
 	type step struct {
