@@ -86,3 +86,27 @@ func TestSweepTarget_RefusesUnsafeGroups(t *testing.T) {
 		}
 	}
 }
+
+// A docker CLI whose daemon does not answer: with no journaled container the
+// sweep has nothing to do and succeeds (a worker still starts for native jobs);
+// with a journaled container it still fails closed.
+func TestSweep_DaemonDownWithoutJournaledContainerSucceeds(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "docker")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho 'Cannot connect to the Docker daemon' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+
+	if err := Sweep(nil, "mac-1"); err != nil {
+		t.Fatalf("Sweep with nothing journaled and the daemon down = %v, want nil", err)
+	}
+	native := []Entry{{Lease: "a1"}} // a native entry whose process was never created
+	if err := Sweep(native, "mac-1"); err != nil {
+		t.Fatalf("Sweep of a native-only journal with the daemon down = %v, want nil", err)
+	}
+	container := []Entry{{Lease: "a2", Label: LabelAttempt + "=a2"}}
+	if err := Sweep(container, "mac-1"); err == nil {
+		t.Fatal("Sweep with a journaled container and the daemon down succeeded; it must fail closed")
+	}
+}

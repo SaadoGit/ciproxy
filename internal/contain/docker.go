@@ -113,11 +113,13 @@ func sweepContainers(entries []Entry, workerID string) error {
 	if workerID != "" {
 		labels = append(labels, LabelWorker+"="+workerID)
 	}
+	journaled := 0
 	for _, e := range entries {
 		// Only a well-formed attempt selector: a corrupt one must not widen
 		// the filter.
 		if v, ok := strings.CutPrefix(e.Label, LabelAttempt+"="); ok && v != "" {
 			labels = append(labels, e.Label)
+			journaled++
 		}
 	}
 	if len(labels) == 0 {
@@ -126,6 +128,17 @@ func sweepContainers(entries []Entry, workerID string) error {
 	bin, err := exec.LookPath("docker")
 	if err != nil {
 		return nil
+	}
+	// Every container this package starts is journaled with its attempt label
+	// before `docker run`. With no such entry, a daemon that does not answer
+	// can be running no container of ours, so there is nothing to sweep: a
+	// worker on a host whose docker daemon is stopped still starts for native
+	// jobs. With a journaled container the sweep keeps failing closed — a hung
+	// daemon can still have that container running.
+	if journaled == 0 {
+		if _, err := dockerOut(bin, nil, "version", "--format", "{{.Server.Version}}"); err != nil {
+			return nil
+		}
 	}
 	var errs []error
 	for _, l := range labels {

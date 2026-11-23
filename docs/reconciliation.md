@@ -177,7 +177,7 @@ Everything below was decided while building M1 (units U1.0–U1.10) and is folde
 | client | `run --json` `attempts` is a count; a hub-side manifest error exits 64; 401/404 from the hub exit 64; calls retry up to 20s on transport errors and `503`; a `409 stale` on the bundle upload exits 79; `init --local` never overwrites and stores generated tokens in 0600 `file:` refs; `config.yaml` is optional for the client |
 | workerd | A job that cannot run posts no result (the lease expires `lost`; with R6-1 it is retried, also on the same worker); a hub cancel posts `failed`, exit 143, `artifacts` absent (the hub maps it to `canceled`); shutdown posts no result; `accepting` returns below 0.9 × `max_cpu` and at 1.25 × the memory floor; a startup sweep that keeps failing exits non-zero with the journal kept |
 
-Known open issue (for M4): `ciproxy worker` fails closed after ~8s when the `docker` CLI is installed but its daemon does not answer, even for native-only jobs, because the startup sweep cannot list containers. Safe, but hostile to the quickstart; to be softened (only fail closed when the journal holds a container entry) before M4's README.
+Resolved after C2: `ciproxy worker` used to fail closed after ~8s when the `docker` CLI was installed but its daemon did not answer, even for native-only jobs. `contain.Sweep` now skips the container sweep when no container is journaled and the daemon does not answer (every container is journaled with its label before `docker run`, so none of ours can be running); with a journaled container it still fails closed (`TestSweep_DaemonDownWithoutJournaledContainerSucceeds`).
 
 ### Advisory size (W4) at or above +50% in M2
 
