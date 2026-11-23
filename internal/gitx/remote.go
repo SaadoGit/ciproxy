@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Remote refs (DESIGN §5.4): the hub's view of the SCM remote, kept in its
@@ -43,6 +44,18 @@ var (
 	// ErrRefLease: the compare-and-set failed: the ref exists (PushCreate) or
 	// is not at the expected commit (DeleteIfAt), as far as the remote said.
 	ErrRefLease = errors.New("gitx: the remote ref is not in the expected state")
+	// ErrRemoteSetup: the remote cannot be used as configured (a URL git must
+	// not see, a git too old to take the credential from the environment).
+	// Retrying cannot help.
+	ErrRemoteSetup = errors.New("gitx: the remote cannot be used as configured")
+	// ErrRemoteAuth: the remote refused the credential. Retrying cannot help.
+	ErrRemoteAuth = errors.New("gitx: the remote refused the credential")
+	// ErrRemoteTimeout: the remote did not answer within RemoteTimeout.
+	ErrRemoteTimeout = errors.New("gitx: the remote did not answer in time")
+
+	// RemoteTimeout bounds every git command that talks to the remote; a
+	// variable so tests can shrink it.
+	RemoteTimeout = 3 * time.Minute
 
 	ownedRe = regexp.MustCompile(`^refs/heads/_ciproxy/[A-Za-z0-9_-]{1,64}$`)
 
@@ -67,30 +80,79 @@ func checkRemoteVersion() error {
 		major, _ := strconv.Atoi(m[1])
 		minor, _ := strconv.Atoi(m[2])
 		if major < 2 || (major == 2 && minor < 31) {
-			remoteVersionErr = fmt.Errorf("gitx: git %d.%d cannot take a credential from the environment; remote refs need git 2.31 or newer", major, minor)
+			remoteVersionErr = fmt.Errorf("%w: git %d.%d cannot take a credential from the environment; remote refs need git 2.31 or newer",
+				ErrRemoteSetup, major, minor)
 		}
 	})
 	return remoteVersionErr
 }
 
-// remote is a runner for a command that talks to the remote.
+// remote is a runner for a command that talks to the remote. Its config
+// rides GIT_CONFIG_*: no redirects, an abort when the transfer stalls below
+// 1000 B/s for 60s, and the credential header scoped to the remote URL.
 func remote(bareDir, remoteURL, token string) (runner, error) {
 	if remoteURL == "" || strings.HasPrefix(remoteURL, "-") {
-		return runner{}, fmt.Errorf("gitx: invalid remote URL")
+		return runner{}, fmt.Errorf("%w: invalid remote URL", ErrRemoteSetup)
 	}
 	if u, err := url.Parse(remoteURL); err == nil && u.User != nil {
-		return runner{}, fmt.Errorf("gitx: the remote URL must not carry credentials")
+		return runner{}, fmt.Errorf("%w: the remote URL must not carry credentials", ErrRemoteSetup)
 	}
-	env := []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.followRedirects", "GIT_CONFIG_VALUE_0=false"}
+	cfg := [][2]string{{"http.followRedirects", "false"}, {"http.lowSpeedLimit", "1000"}, {"http.lowSpeedTime", "60"}}
 	if token != "" {
 		if err := checkRemoteVersion(); err != nil {
 			return runner{}, err
 		}
 		basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
-		env = []string{"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=http.followRedirects", "GIT_CONFIG_VALUE_0=false",
-			"GIT_CONFIG_KEY_1=http." + remoteURL + ".extraHeader", "GIT_CONFIG_VALUE_1=Authorization: Basic " + basic}
+		cfg = append(cfg, [2]string{"http." + remoteURL + ".extraHeader", "Authorization: Basic " + basic})
+	}
+	env := []string{"GIT_CONFIG_COUNT=" + strconv.Itoa(len(cfg))}
+	for i, kv := range cfg {
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, kv[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, kv[1]))
 	}
 	return runner{dir: bareDir, env: env}, nil
+}
+
+// talk runs one git command against the remote, bounded by RemoteTimeout. It
+// keeps stdout when git fails (a failed push reports its per-ref status
+// there) and classifies a refused credential (ErrRemoteAuth) and a timeout
+// (ErrRemoteTimeout).
+func (c runner) talk(ctx context.Context, args ...string) ([]byte, error) {
+	if err := checkVersion(); err != nil {
+		return nil, err
+	}
+	tctx, cancel := context.WithTimeout(ctx, RemoteTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(tctx, "git", append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "gc.auto=0"}, args...)...)
+	cmd.Dir, cmd.Env = c.dir, hardenedEnv(c.env, false)
+	cmd.WaitDelay = time.Second // a stalled transport helper keeps the pipes open after git is killed
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	switch {
+	case err == nil:
+		return stdout.Bytes(), nil
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	case tctx.Err() != nil:
+		return stdout.Bytes(), fmt.Errorf("%w: git %s gave no answer within %s", ErrRemoteTimeout, args[0], RemoteTimeout)
+	}
+	ge := &gitError{args: args, err: err, stderr: strings.TrimSpace(stderr.String())}
+	if authRefused(ge.stderr) {
+		return stdout.Bytes(), fmt.Errorf("%w: %w", ErrRemoteAuth, ge)
+	}
+	return stdout.Bytes(), ge
+}
+
+// authRefused recognises git's messages for a credential the remote refused
+// or a request that needed one (prompts are off).
+func authRefused(stderr string) bool {
+	for _, s := range []string{"Authentication failed", "could not read Username", "could not read Password",
+		"The requested URL returned error: 401", "The requested URL returned error: 403"} {
+		if strings.Contains(stderr, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // FetchHeads updates the hub's view of the remote's branches (§5.4 Fetch):
@@ -103,7 +165,7 @@ func FetchHeads(ctx context.Context, bareDir, remoteURL, token string) error {
 	if err != nil {
 		return err
 	}
-	_, err = r.git(ctx, "fetch", "--quiet", "--no-tags", "--prune", "--", remoteURL, "+refs/heads/*:"+trackPrefix+"*")
+	_, err = r.talk(ctx, "fetch", "--quiet", "--no-tags", "--prune", "--", remoteURL, "+refs/heads/*:"+trackPrefix+"*")
 	return err
 }
 
@@ -185,34 +247,24 @@ func DeleteIfAt(ctx context.Context, bareDir, remoteURL, token, ref, sha string)
 	return push(ctx, bareDir, remoteURL, token, ref+":"+sha, ":"+ref)
 }
 
-// push runs one leased push and reads its --porcelain status line: "!" with
-// "stale info" is a lease failure, any other "!" a refusal, any other flag a
-// success; no status line at all is ambiguous.
+// push runs one leased push and reads its --porcelain status line; no status
+// line at all is ambiguous.
 func push(ctx context.Context, bareDir, remoteURL, token, lease, spec string) error {
 	r, err := remote(bareDir, remoteURL, token)
 	if err != nil {
 		return err
 	}
-	out, err := r.gitKeepOut(ctx, "push", "--porcelain", "--force-with-lease="+lease, "--", remoteURL, spec)
+	out, err := r.talk(ctx, "push", "--porcelain", "--force-with-lease="+lease, "--", remoteURL, spec)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	var ge *gitError
-	if err != nil && !errors.As(err, &ge) {
+	if err != nil && (!errors.As(err, &ge) || errors.Is(err, ErrRemoteAuth)) {
 		return err
 	}
 	for _, l := range strings.Split(string(out), "\n") {
-		f := strings.SplitN(l, "\t", 3)
-		if len(f) != 3 || len(f[0]) != 1 {
-			continue
-		}
-		switch {
-		case f[0] != "!":
-			return nil
-		case strings.Contains(f[2], "stale info"):
-			return fmt.Errorf("%w: %s", ErrRefLease, f[2])
-		default:
-			return fmt.Errorf("%w: %s", ErrRefRejected, f[2])
+		if f := strings.SplitN(l, "\t", 3); len(f) == 3 && len(f[0]) == 1 {
+			return pushStatus(f[0], f[2])
 		}
 	}
 	if err == nil {
@@ -221,20 +273,20 @@ func push(ctx context.Context, bareDir, remoteURL, token, lease, spec string) er
 	return err
 }
 
-// gitKeepOut is runner.git that also returns stdout when git fails: a failed
-// push reports its per-ref status there.
-func (c runner) gitKeepOut(ctx context.Context, args ...string) ([]byte, error) {
-	if err := checkVersion(); err != nil {
-		return nil, err
+// pushStatus reads one --porcelain status: "!" with "stale info" is a lease
+// failure; "!" for a lock the remote could not take, or a remote that
+// reported no status, is transient (ambiguous: it may yet have landed); any
+// other "!" is a refusal; any other flag is a success.
+func pushStatus(flag, summary string) error {
+	switch {
+	case flag != "!":
+		return nil
+	case strings.Contains(summary, "stale info"):
+		return fmt.Errorf("%w: %s", ErrRefLease, summary)
+	case strings.Contains(summary, "failed to lock"), strings.HasPrefix(summary, "[remote failure]"):
+		return fmt.Errorf("gitx: transient push failure: %s", summary)
 	}
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "gc.auto=0"}, args...)...)
-	cmd.Dir, cmd.Env = c.dir, hardenedEnv(c.env, false)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return stdout.Bytes(), &gitError{args: args, err: err, stderr: strings.TrimSpace(stderr.String())}
-	}
-	return stdout.Bytes(), nil
+	return fmt.Errorf("%w: %s", ErrRefRejected, summary)
 }
 
 // RemoteTip asks the remote where ref points (git ls-remote); "" = absent.
@@ -246,16 +298,73 @@ func RemoteTip(ctx context.Context, bareDir, remoteURL, token, ref string) (stri
 	if err != nil {
 		return "", err
 	}
-	out, err := r.out(ctx, "ls-remote", "--", remoteURL, ref)
+	out, err := r.talk(ctx, "ls-remote", "--", remoteURL, ref)
 	if err != nil {
 		return "", err
 	}
-	for _, l := range strings.Split(out, "\n") {
+	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		if sha, name, ok := strings.Cut(l, "\t"); ok && name == ref {
 			return sha, nil
 		}
 	}
 	return "", nil
+}
+
+// unpublishedRevs is rev-list --stdin input for "sha, not on any user branch".
+func unpublishedRevs(ctx context.Context, bareDir, sha string) (string, error) {
+	if err := checkSHA(sha); err != nil {
+		return "", err
+	}
+	branches, err := userBranches(ctx, bareDir)
+	if err != nil {
+		return "", err
+	}
+	revs := sha + "\n"
+	for _, b := range branches {
+		_, tip, _ := strings.Cut(b, " ")
+		revs += "^" + tip + "\n"
+	}
+	return revs, nil
+}
+
+// CountUnpublished counts the commits pushing sha would publish, as of the
+// last FetchHeads, without walking any tree (the preflight's commit cap).
+func CountUnpublished(ctx context.Context, bareDir, sha string) (int, error) {
+	revs, err := unpublishedRevs(ctx, bareDir, sha)
+	if err != nil {
+		return 0, err
+	}
+	out, err := runner{dir: bareDir, stdin: strings.NewReader(revs)}.out(ctx, "rev-list", "--count", "--stdin")
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(out)
+}
+
+// Commit is one unpublished commit and its full message.
+type Commit struct {
+	SHA     string
+	Message string
+}
+
+// UnpublishedCommits lists the commits pushing sha would publish, with their
+// messages, newest first. The caller caps the count first (CountUnpublished).
+func UnpublishedCommits(ctx context.Context, bareDir, sha string) ([]Commit, error) {
+	revs, err := unpublishedRevs(ctx, bareDir, sha)
+	if err != nil {
+		return nil, err
+	}
+	out, err := runner{dir: bareDir, stdin: strings.NewReader(revs)}.git(ctx, "log", "-z", "--format=%H%n%B", "--stdin")
+	if err != nil {
+		return nil, err
+	}
+	var commits []Commit
+	for _, e := range strings.Split(string(out), "\x00") {
+		if h, msg, ok := strings.Cut(e, "\n"); ok && shaRe.MatchString(h) {
+			commits = append(commits, Commit{SHA: h, Message: msg})
+		}
+	}
+	return commits, nil
 }
 
 // Blob is one blob the push of a commit would publish.
@@ -280,17 +389,9 @@ type Unpublished struct {
 // counts against its caps.
 func NewObjects(ctx context.Context, bareDir, sha string) (Unpublished, error) {
 	var u Unpublished
-	if err := checkSHA(sha); err != nil {
-		return u, err
-	}
-	branches, err := userBranches(ctx, bareDir)
+	revs, err := unpublishedRevs(ctx, bareDir, sha)
 	if err != nil {
 		return u, err
-	}
-	revs := sha + "\n"
-	for _, b := range branches {
-		_, tip, _ := strings.Cut(b, " ")
-		revs += "^" + tip + "\n"
 	}
 	out, err := runner{dir: bareDir, stdin: strings.NewReader(revs)}.git(ctx, "rev-list", "--objects", "--stdin")
 	if err != nil {

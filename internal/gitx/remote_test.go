@@ -3,11 +3,14 @@ package gitx
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // The SCM remote is a local bare repository: real git end to end, no network.
@@ -170,7 +173,7 @@ func TestRemote_RejectedPushIsDefinite(t *testing.T) {
 
 func TestRemote_URLWithCredentialsRefused(t *testing.T) {
 	r := newRemoteRig(t)
-	if err := FetchHeads(r.ctx, r.hub, "https://user:pass@example.com/example-org/example-app.git", ""); err == nil ||
+	if err := FetchHeads(r.ctx, r.hub, "https://user:pass@example.com/example-org/example-app.git", ""); !errors.Is(err, ErrRemoteSetup) ||
 		strings.Contains(err.Error(), "pass") {
 		t.Fatalf("FetchHeads = %v", err)
 	}
@@ -219,5 +222,104 @@ func TestRemote_NewObjectsCountsBlobsAndPaths(t *testing.T) {
 
 	if u, err := NewObjects(r.ctx, r.hub, g(t, r.work, "rev-parse", "HEAD~2")); err != nil || u.Commits != 0 || len(u.Blobs) != 0 {
 		t.Fatalf("published commit: %+v, %v", u, err)
+	}
+}
+
+// stallingRemote accepts TCP connections and never answers.
+func stallingRemote(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var conns []net.Conn
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			c.Close()
+		}
+	})
+	return "http://" + ln.Addr().String() + "/example-org/example-app.git"
+}
+
+func TestRemote_StalledRemoteTimesOut(t *testing.T) {
+	r := newRemoteRig(t)
+	defer func(d time.Duration) { RemoteTimeout = d }(RemoteTimeout)
+	RemoteTimeout = 500 * time.Millisecond
+	url := stallingRemote(t)
+	start := time.Now()
+	err := FetchHeads(r.ctx, r.hub, url, "a-token-value")
+	if !errors.Is(err, ErrRemoteTimeout) || time.Since(start) > 5*time.Second {
+		t.Fatalf("FetchHeads = %v after %s, want ErrRemoteTimeout quickly", err, time.Since(start))
+	}
+	if _, err := RemoteTip(r.ctx, r.hub, url, "", OwnedPrefix+"run1"); !errors.Is(err, ErrRemoteTimeout) {
+		t.Fatalf("RemoteTip = %v, want ErrRemoteTimeout", err)
+	}
+}
+
+func TestRemote_PushStatusClassification(t *testing.T) {
+	for _, c := range []struct {
+		flag, summary string
+		want          error // nil: success; errTransient: neither sentinel
+	}{
+		{"*", "[new branch]", nil},
+		{"=", "[up to date]", nil},
+		{"-", "[deleted]", nil},
+		{"!", "[rejected] (stale info)", ErrRefLease},
+		{"!", "[remote rejected] (pre-receive hook declined)", ErrRefRejected},
+		{"!", "[remote rejected] (protected branch hook declined)", ErrRefRejected},
+		{"!", "[remote rejected] (failed to lock)", errTransient},
+		{"!", "[remote failure] (remote failed to report status)", errTransient},
+	} {
+		err := pushStatus(c.flag, c.summary)
+		switch {
+		case c.want == nil && err != nil, c.want == errTransient && (err == nil || errors.Is(err, ErrRefLease) || errors.Is(err, ErrRefRejected)),
+			c.want != nil && c.want != errTransient && !errors.Is(err, c.want):
+			t.Errorf("%s %s: %v", c.flag, c.summary, err)
+		}
+	}
+	for stderr, want := range map[string]bool{
+		"fatal: Authentication failed for 'https://example.com/x.git/'":                               true,
+		"fatal: could not read Username for 'https://example.com': terminal prompts disabled":         true,
+		"fatal: unable to access 'https://example.com/x.git/': The requested URL returned error: 403": true,
+		"fatal: unable to access 'https://example.com/x.git/': Could not resolve host: example.com":   false,
+	} {
+		if authRefused(stderr) != want {
+			t.Errorf("authRefused(%q) != %v", stderr, want)
+		}
+	}
+}
+
+var errTransient = errors.New("transient")
+
+func TestRemote_UnpublishedCountAndMessages(t *testing.T) {
+	r := newRemoteRig(t)
+	commit(t, r.work, "published", map[string]string{"a.txt": "0\n"})
+	r.publish("main")
+	commit(t, r.work, "first line\n\nbody one", map[string]string{"a.txt": "1\n"})
+	head := commit(t, r.work, "second", map[string]string{"a.txt": "2\n"})
+	r.pin("run1", head)
+	r.fetch()
+	if n, err := CountUnpublished(r.ctx, r.hub, head); err != nil || n != 2 {
+		t.Fatalf("CountUnpublished = %d, %v", n, err)
+	}
+	cs, err := UnpublishedCommits(r.ctx, r.hub, head)
+	if err != nil || len(cs) != 2 || cs[0].SHA != head || strings.TrimSpace(cs[0].Message) != "second" ||
+		strings.TrimSpace(cs[1].Message) != "first line\n\nbody one" {
+		t.Fatalf("UnpublishedCommits = %+v, %v", cs, err)
 	}
 }
