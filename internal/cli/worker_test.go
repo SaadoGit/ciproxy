@@ -331,8 +331,10 @@ func TestWorkerCmd_UnlistedLeaseIsAckedOnceThenExpiresIntoLost(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	exited := make(chan error, 1)
 	go func() {
+		// The test is about the lease, not backpressure: MaxCPU 1 turns the CPU
+		// check off, so a host loaded by a parallel test run still takes the job.
 		exited <- workerd.Run(ctx, workerd.Options{Hub: url, Token: workerTestToken, ID: "mac-1", Slots: 1,
-			WorkDir: t.TempDir(), MaxCPU: 0.85, MinFreeMemMB: 1, Version: "test", Logf: t.Logf,
+			WorkDir: t.TempDir(), MaxCPU: 1, MinFreeMemMB: 1, Version: "test", Logf: t.Logf,
 			HTTP: &http.Client{Transport: spy}})
 	}()
 	t.Cleanup(func() {
