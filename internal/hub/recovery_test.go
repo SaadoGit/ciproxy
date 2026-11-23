@@ -205,7 +205,10 @@ func TestHub_AmbiguousDispatchUnresolvedIsNotRedispatched(t *testing.T) {
 		stale.extra.Store(&provider.Handle{ExternalID: oa.ExternalID, URL: oa.ExternalURL, Data: oa.HandleData})
 		stale.fails.Store(1)
 		r := h.submit(h.commit(map[string]string{"n": "new"}), "fast", "b")
-		h.until("the reconcile window", 5*time.Second, func() bool { return h.attempts(r)[0].State != wire.AttemptDispatching })
+		h.until("the reconcile window", 5*time.Second, func() bool {
+			at := h.attempts(r) // empty until the scheduler creates the attempt
+			return len(at) > 0 && at[0].State != wire.AttemptDispatching
+		})
 		if at := h.attempts(r)[0]; at.State != wire.AttemptInfraError || at.ExternalID != "" {
 			t.Fatalf("attempt %+v adopted the build of %s", at, oa.ID)
 		}
@@ -253,7 +256,8 @@ func TestHub_AmbiguousDispatchUnresolvedIsNotRedispatched(t *testing.T) {
 		h.start()
 		r := h.submit(h.commit(map[string]string{".ciproxy.yaml": fastManifest}), "fast", "main")
 		h.until("a minute of reconciling", time.Second, func() bool {
-			return h.clock.Now().Sub(h.attempts(r)[0].CreatedAt) >= time.Minute
+			at := h.attempts(r) // empty until the scheduler creates the attempt
+			return len(at) > 0 && h.clock.Now().Sub(at[0].CreatedAt) >= time.Minute
 		})
 		if at := h.attempts(r); len(at) != 1 || at[0].State != wire.AttemptDispatching || gha.Vendor().Builds() != 0 {
 			t.Fatalf("while unresolved: attempts %+v, builds %d", at, gha.Vendor().Builds())
