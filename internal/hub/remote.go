@@ -31,19 +31,26 @@ const (
 	blockPreflight = "preflight"
 	blockRejected  = "push_rejected"
 	blockMoved     = "ref_moved" // the owned ref holds another commit: the hub leaves it alone
+	// blockRemoteError: the remote cannot be used for this run: a definite
+	// error (credential unresolvable or refused, URL refused, git too old) or
+	// sourceTries transient ones in a row (timeouts included).
+	blockRemoteError = "remote_error"
 )
 
 const (
 	preflightMaxCommits = 200
 	preflightMaxBytes   = 256 << 20
 	sourceRetryPause    = 30 * time.Second
+	sourceTries         = 3
 	maxListedHits       = 5
 )
 
 // sourceState is the §4.3 Source filter for a provider needing need. A
 // facts-less run ({}) is Satisfiable: the source task decides. A task for a
-// need always ends with that need met or push_block set, so a run never asks
-// twice for the same need.
+// need ends with that need met or push_block set: on success, on a definite
+// error at once, and after sourceTries transient errors in a row
+// (remote_error). So a run never waits on a broken remote, and a worker can
+// take the leg (§5.4 Blocked).
 func sourceState(need provider.RefNeed, run store.Run) router.Source {
 	if need == provider.RefNone {
 		return router.Satisfied // a bundle provider: legs exist only for pinned commits (I4)
@@ -113,9 +120,21 @@ func (h *Hub) ensureSource(run store.Run, providerID string) (store.Run, bool) {
 	h.wg.Add(1)
 	go func() {
 		defer h.wg.Done()
-		if err := h.sourceTask(h.ctx, run.ID, need); err != nil && h.ctx.Err() == nil {
-			h.logf("hub: run %s: source: %s", run.ID, err)
-			h.sleep(h.ctx, sourceRetryPause)
+		for try := 1; ; try++ {
+			err := h.sourceTask(h.ctx, run.ID, need)
+			if err == nil || h.ctx.Err() != nil {
+				break
+			}
+			var se *sourceError
+			definite := errors.As(err, &se) && se.definite
+			h.logf("hub: run %s: source (try %d of %d): %s", run.ID, try, sourceTries, h.scrubText(err.Error()))
+			if definite || try == sourceTries {
+				h.blockSource(h.ctx, run.ID, err)
+				break
+			}
+			if !h.sleep(h.ctx, sourceRetryPause) {
+				break
+			}
 		}
 		h.attMu.Lock()
 		delete(h.running, key)
@@ -123,6 +142,36 @@ func (h *Hub) ensureSource(run store.Run, providerID string) (store.Run, bool) {
 		signal(h.wake)
 	}()
 	return run, false
+}
+
+// sourceError is a scrubbed remote failure that says whether a retry can help.
+type sourceError struct {
+	msg      string
+	definite bool
+}
+
+func (e *sourceError) Error() string { return e.msg }
+
+// remoteFailure scrubs a remote error (I8) and keeps its class.
+func (h *Hub) remoteFailure(err error, token string) error {
+	return &sourceError{msg: h.scrubRemote(err, token),
+		definite: errors.Is(err, gitx.ErrRemoteSetup) || errors.Is(err, gitx.ErrRemoteAuth)}
+}
+
+// blockSource records push_block remote_error for the run, keeping its other
+// facts, so the providers that need the remote leave its candidates.
+func (h *Hub) blockSource(ctx context.Context, runID string, cause error) {
+	d, err := h.db.GetRun(ctx, runID)
+	if err != nil {
+		h.logf("hub: run %s: source: %v", runID, err)
+		return
+	}
+	f := store.RemoteFactsOf(d.Run)
+	if f.PushBlock != "" {
+		return
+	}
+	f.PushBlock = blockRemoteError + ": " + h.scrubText(cause.Error())
+	h.commit("remote facts "+runID, h.db.RecordRemote(ctx, runID, f))
 }
 
 func (h *Hub) sourceBusy(runID string) bool {
@@ -174,7 +223,7 @@ func (h *Hub) sourceTask(ctx context.Context, runID string, need provider.RefNee
 	}
 	url, token, err := h.remoteFor(run.Project)
 	if err != nil {
-		return err
+		return &sourceError{msg: h.scrubText(err.Error()), definite: true}
 	}
 	if url == "" {
 		return nil // ensureSource derives these runs' facts from config
@@ -191,7 +240,7 @@ func (h *Hub) sourceTask(ctx context.Context, runID string, need provider.RefNee
 	err = gitx.FetchHeads(ctx, repo, url, token)
 	unlock()
 	if err != nil {
-		return errors.New(h.scrubRemote(err, token))
+		return h.remoteFailure(err, token)
 	}
 	if f.Reachable, err = gitx.Reachable(ctx, repo, sha); err != nil {
 		return err
@@ -208,7 +257,7 @@ func (h *Hub) sourceTask(ctx context.Context, runID string, need provider.RefNee
 	}
 	owned, block, err := h.publish(ctx, run, url, token)
 	if err != nil {
-		return errors.New(h.scrubRemote(err, token))
+		return h.remoteFailure(err, token)
 	}
 	f.Owned, f.PushBlock = owned, block
 	return record(f)
@@ -278,15 +327,23 @@ func (h *Hub) publish(ctx context.Context, run store.Run, url, token string) (ow
 // preflight is the §5.4 Preflight over what pushing sha would publish: "" when
 // clean, else a push_block that names paths and rules, never a value.
 func (h *Hub) preflight(ctx context.Context, repo, sha string) (string, error) {
+	n, err := gitx.CountUnpublished(ctx, repo, sha) // the cap comes before any object walk
+	if err != nil {
+		return "", err
+	}
+	if n > preflightMaxCommits {
+		return fmt.Sprintf("%s: %d unpublished commits (more than %d)", blockPreflight, n, preflightMaxCommits), nil
+	}
 	u, err := gitx.NewObjects(ctx, repo, sha)
 	if err != nil {
 		return "", err
 	}
-	switch {
-	case u.Commits > preflightMaxCommits:
-		return fmt.Sprintf("%s: %d unpublished commits (more than %d)", blockPreflight, u.Commits, preflightMaxCommits), nil
-	case u.BlobBytes > preflightMaxBytes:
+	if u.BlobBytes > preflightMaxBytes {
 		return fmt.Sprintf("%s: %d MB of new blobs (more than %d MB)", blockPreflight, u.BlobBytes>>20, preflightMaxBytes>>20), nil
+	}
+	commits, err := gitx.UnpublishedCommits(ctx, repo, sha)
+	if err != nil {
+		return "", err
 	}
 	values, err := h.scanValues()
 	if err != nil {
@@ -294,6 +351,11 @@ func (h *Hub) preflight(ctx context.Context, repo, sha string) (string, error) {
 	}
 	sc := secretscan.New(values)
 	var hits []secretscan.Hit
+	for _, c := range commits { // messages are published with their commits
+		for _, hit := range sc.Content("commit "+c.SHA[:12], []byte(c.Message)) {
+			hits = append(hits, secretscan.Hit{Path: hit.Path, Rule: "commit-message:" + hit.Rule})
+		}
+	}
 	for _, p := range u.Paths {
 		if hit, ok := secretscan.Filename(p); ok {
 			hits = append(hits, hit)
@@ -320,8 +382,10 @@ func (h *Hub) preflight(ctx context.Context, repo, sha string) (string, error) {
 }
 
 // scanValues resolves every credential the hub holds, keyed by where it is
-// configured: hub-held secrets, provider credentials, publication tokens and
-// client tokens (§5.4 "every configured secret and provider token").
+// configured: hub-held secrets, provider tokens and private keys,
+// publication tokens and client tokens (§5.4 "every configured secret and
+// provider token"). App Store Connect key and issuer IDs are identifiers,
+// commonly committed, and are not scanned for.
 func (h *Hub) scanValues() (map[string]string, error) {
 	out := map[string]string{}
 	add := func(name, ref string) error {
@@ -340,7 +404,7 @@ func (h *Hub) scanValues() (map[string]string, error) {
 		errs = append(errs, add("secrets."+name, h.cfg.Secrets[name].Source))
 	}
 	for _, p := range h.cfg.Providers {
-		for field, ref := range map[string]string{"token": p.Token, "key_id": p.KeyID, "issuer_id": p.IssuerID, "private_key": p.PrivateKey} {
+		for field, ref := range map[string]string{"token": p.Token, "private_key": p.PrivateKey} {
 			errs = append(errs, add("providers."+p.ID+"."+field, ref))
 		}
 	}

@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -709,5 +711,158 @@ func TestRef_DispatchCarriesRef(t *testing.T) {
 		if got := c.p.dispatched(); len(got) != 1 || got[0] != c.want {
 			t.Errorf("%s dispatched Ref %q, want %q", c.p.Info().ID, got, c.want)
 		}
+	}
+}
+
+// ---- a remote that cannot be used ends in push_block (§5.4 Blocked) -------
+
+func TestRef_UnresolvableTokenFallsBackToWorkers(t *testing.T) {
+	h := newRemoteHarness(t, true)
+	t.Setenv("CIPROXY_TEST_MISSING_TOKEN", "")
+	p := h.cfg.Projects["example-app"]
+	p.Remote.Token = "env:CIPROXY_TEST_MISSING_TOKEN"
+	h.cfg.Projects["example-app"] = p
+	h.needing("xcc", 100, provider.RefOwnedTip)
+	h.needing("cm", 90, provider.RefTip)
+	h.workerProvider("mac-1", 50)
+	h.start()
+	h.hello("mac-1")
+	r := h.submit(h.commit(manifestFiles(nil)), "fast", "main")
+	h.until("claimed", 0, func() bool { return len(h.attempts(r)) == 1 }) // a definite error blocks at once
+	h.passedOn(r, "mac-1")
+	f := h.facts(r)
+	if f.PushBlock != blockRemoteError+": projects.example-app.remote.token: environment variable CIPROXY_TEST_MISSING_TOKEN is unset or empty" {
+		t.Fatalf("push_block %q", f.PushBlock)
+	}
+	if _, ok := h.row(r); ok || h.owned() != "" {
+		t.Fatal("pushed without a token")
+	}
+}
+
+func TestRef_TransientRemoteFailuresEndInBlock(t *testing.T) {
+	h := newRemoteHarness(t, true)
+	p := h.cfg.Projects["example-app"]
+	p.Remote.URL = filepath.Join(t.TempDir(), "gone.git") // fetch fails, as a network error would
+	h.cfg.Projects["example-app"] = p
+	h.needing("xcc", 100, provider.RefOwnedTip)
+	h.start()
+	r := h.submit(h.commit(manifestFiles(nil)), "fast", "main")
+	settle()
+	if f := h.facts(r); f.PushBlock != "" {
+		t.Fatalf("blocked after one transient failure: %+v", f)
+	}
+	h.until("remote_error", sourceRetryPause, func() bool { return strings.HasPrefix(h.facts(r).PushBlock, blockRemoteError+": ") })
+	run, _ := h.db.GetRun(context.Background(), r)
+	if s := sourceState(provider.RefOwnedTip, run.Run); s != router.Blocked || run.Run.State != wire.RunActive {
+		t.Fatalf("source %v, run %s", s, run.Run.State)
+	}
+}
+
+// A remote that accepts and never answers: every remote command has a
+// deadline, so the fetch gives up and the project lock it holds is released.
+func TestRef_StalledRemoteTimesOutAndReleasesLock(t *testing.T) {
+	defer func(d time.Duration) { gitx.RemoteTimeout = d }(gitx.RemoteTimeout)
+	gitx.RemoteTimeout = time.Second
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted := make(chan net.Conn, 8)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepted <- c
+		}
+	}()
+	var held []net.Conn
+	t.Cleanup(func() {
+		ln.Close()
+		for _, c := range held {
+			c.Close()
+		}
+	})
+
+	h := newRemoteHarness(t, true)
+	p := h.cfg.Projects["example-app"]
+	p.Remote.URL = "http://" + ln.Addr().String() + "/example-org/example-app.git"
+	h.cfg.Projects["example-app"] = p
+	h.needing("xcc", 100, provider.RefOwnedTip)
+	h.start()
+	r := h.submit(h.commit(manifestFiles(nil)), "fast", "main")
+	select {
+	case c := <-accepted: // the source task's fetch holds the project lock and stalls
+		held = append(held, c)
+	case <-time.After(15 * time.Second):
+		t.Fatal("the fetch never connected")
+	}
+	start := time.Now()
+	done := make(chan string, 1)
+	c2 := h.commit(map[string]string{"a.txt": "1\n"})
+	go func() { done <- h.submitOnly(c2, "fast", "other", wire.RunFlags{}).RunID }()
+	select {
+	case id := <-done:
+		if id == "" || time.Since(start) > 15*time.Second {
+			t.Fatalf("submit %q after %s", id, time.Since(start))
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("a submit for the project waited on the stalled fetch")
+	}
+	if f := h.facts(r); f.PushBlock != "" {
+		t.Fatalf("one timeout blocked the run: %+v", f) // a timeout is transient: retried first
+	}
+}
+
+// ---- preflight additions --------------------------------------------------
+
+func TestScan_BlocksSecretInCommitMessage(t *testing.T) {
+	h := newRemoteHarness(t, true)
+	h.start()
+	h.commit(manifestFiles(nil))
+	h.publish("HEAD", "main")
+	token := "gh" + "p_" + strings.Repeat("b2", 18)
+	if err := os.WriteFile(filepath.Join(h.repo, "a.txt"), []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, h.repo, "add", "-A")
+	gitCmd(t, h.repo, "commit", "-q", "-m", "deploy with "+token)
+	c := gitCmd(t, h.repo, "rev-parse", "HEAD")
+	r := h.submitWith(c, wire.RunFlags{})
+	h.task(r, provider.RefOwnedTip)
+	f := h.facts(r)
+	if f.PushBlock != blockPreflight+": commit-message:github-token in commit "+c[:12] || strings.Contains(f.PushBlock, token) {
+		t.Fatalf("push_block %q", f.PushBlock)
+	}
+	if h.owned() != "" {
+		t.Fatal("pushed after a preflight hit")
+	}
+}
+
+func TestScan_CommitCapBlocks(t *testing.T) {
+	h := newRemoteHarness(t, true)
+	h.start()
+	h.commit(manifestFiles(nil))
+	h.publish("HEAD", "main")
+	var stream strings.Builder // 201 commits in one fast-import
+	for i := 1; i <= preflightMaxCommits+1; i++ {
+		msg, body := fmt.Sprintf("c%d\n", i), fmt.Sprintf("%d\n", i)
+		fmt.Fprintf(&stream, "commit refs/heads/main\ncommitter ciproxy test <dev@example.com> %d +0000\ndata %d\n%s", 1700000000+i, len(msg), msg)
+		if i == 1 {
+			stream.WriteString("from refs/heads/main^0\n")
+		}
+		fmt.Fprintf(&stream, "M 100644 inline n.txt\ndata %d\n%s\n", len(body), body)
+	}
+	cmd := exec.Command("git", "fast-import", "--quiet")
+	cmd.Dir, cmd.Stdin = h.repo, strings.NewReader(stream.String())
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fast-import: %v\n%s", err, out)
+	}
+	r := h.submitWith(gitCmd(t, h.repo, "rev-parse", "main"), wire.RunFlags{})
+	h.task(r, provider.RefOwnedTip)
+	if f := h.facts(r); f.PushBlock != fmt.Sprintf("%s: %d unpublished commits (more than %d)", blockPreflight, preflightMaxCommits+1, preflightMaxCommits) {
+		t.Fatalf("push_block %q", f.PushBlock)
 	}
 }
