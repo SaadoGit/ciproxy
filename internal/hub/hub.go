@@ -63,8 +63,11 @@ type Options struct {
 	// WorkerHandler serves POST /v1/worker/sync and /v1/leases/… and does its
 	// own worker-token auth; nil makes those routes 404.
 	WorkerHandler http.Handler
-	Clock         Clock                         // nil = SystemClock
-	Logf          func(format string, a ...any) // nil = discard; never given a credential
+	// StatusAPI is the GitHub API origin commit statuses are posted to; ""
+	// is api.github.com (tests point it at a fake).
+	StatusAPI string
+	Clock     Clock                         // nil = SystemClock
+	Logf      func(format string, a ...any) // nil = discard; never given a credential
 }
 
 // Hub is the control plane. Build it with New, then Start it.

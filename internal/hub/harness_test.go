@@ -103,6 +103,8 @@ type harness struct {
 	files *fsstore.Store
 	hub   *Hub
 	srv   *httptest.Server
+
+	statusAPI string // the commit-status origin the hub posts to (a fake GitHub)
 }
 
 func newHarness(t *testing.T) *harness {
@@ -159,7 +161,7 @@ func (h *harness) start() {
 		t.Fatal(err)
 	}
 	hb, err := New(Options{Config: h.cfg, Home: h.home, DB: db, Files: files, ClientTokens: []string{testToken},
-		Providers: h.provs, WorkerHandler: h.worker, Clock: h.clock, Logf: t.Logf})
+		Providers: h.provs, WorkerHandler: h.worker, Clock: h.clock, Logf: t.Logf, StatusAPI: h.testStatusAPI()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,4 +425,14 @@ func expectLeg(t *testing.T, l wire.Leg, state wire.LegState, reason wire.LegRea
 	if l.State != state || l.Reason != reason {
 		t.Fatalf("leg %s: %s (%s), want %s (%s)", l.Job, l.State, l.Reason, state, reason)
 	}
+}
+
+// testStatusAPI is the commit-status origin a test hub posts to: the fake
+// GitHub when a test set one, else a closed local port. A hub test must never
+// reach the real API (R7: no live network in tests).
+func (h *harness) testStatusAPI() string {
+	if h.statusAPI != "" {
+		return h.statusAPI
+	}
+	return "http://127.0.0.1:1"
 }

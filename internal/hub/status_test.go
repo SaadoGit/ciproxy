@@ -53,9 +53,7 @@ func newStatusHarness(t *testing.T) *statusHarness {
 	h := newHarness(t)
 	s := &statusHarness{harness: h, gh: newFakeGitHub(t, h.clock.Now)}
 	t.Setenv("CIPROXY_TEST_GHA_TOKEN", ghToken)
-	old := statusAPI
-	statusAPI = s.gh.api.URL
-	t.Cleanup(func() { h.stop(); statusAPI = old })
+	h.statusAPI = s.gh.api.URL
 	s.ci = h.hosted("ci", 50, linux)
 	// The status provider is configuration only: no adapter of it runs a job.
 	h.cfg.Providers = append(h.cfg.Providers, config.Provider{ID: "gha", Type: config.TypeGitHubActions, Token: "env:CIPROXY_TEST_GHA_TOKEN",

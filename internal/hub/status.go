@@ -17,10 +17,6 @@ import (
 // overwrites a newer report. It runs off the scheduler goroutine (W5) and knows
 // no provider type: the status provider is the one config names.
 
-// statusAPI is the GitHub API origin statuses are posted to. It is a variable
-// only so the tests can point it at an httptest server.
-var statusAPI = ghstatus.DefaultBaseURL
-
 const (
 	statusIdle     = time.Minute      // rescan without an event: a missed wake costs at most this
 	statusBackoff  = 10 * time.Second // first retry of a run whose post failed; doubles
@@ -126,7 +122,7 @@ func (o *outbox) target(project string) (*statusTarget, error) {
 	if err != nil {
 		return nil, fmt.Errorf("providers[%s].token: %w", id, err)
 	}
-	client, err := ghstatus.New(statusAPI, token)
+	client, err := ghstatus.New(h.statusAPI(), token)
 	if err != nil {
 		return nil, err
 	}
@@ -184,4 +180,12 @@ func groupStatus(target string, legs []store.Leg) (ghstatus.Status, bool) {
 		states[i] = string(l.State)
 	}
 	return ghstatus.ForGroup(target, states), true
+}
+
+// statusAPI is the GitHub API origin statuses are posted to.
+func (h *Hub) statusAPI() string {
+	if h.opt.StatusAPI != "" {
+		return h.opt.StatusAPI
+	}
+	return ghstatus.DefaultBaseURL
 }

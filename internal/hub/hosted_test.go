@@ -62,11 +62,7 @@ func newHostedHarness(t *testing.T) *hostedHarness {
 	h := &hostedHarness{remoteHarness: newRemoteHarness(t, true)}
 	h.gh = newFakeGitHub(t, h.clock.Now)
 	t.Setenv("CIPROXY_TEST_GHA_TOKEN", ghToken)
-	old := statusAPI
-	statusAPI = h.gh.api.URL
-	// Runs before the harness's own cleanup, which would stop the hub too late
-	// for the next test to read statusAPI.
-	t.Cleanup(func() { h.stop(); statusAPI = old })
+	h.statusAPI = h.gh.api.URL
 	return h
 }
 
@@ -140,7 +136,7 @@ func (h *hostedHarness) start() {
 		t.Fatal(err)
 	}
 	hb, err := New(Options{Config: h.cfg, Home: h.home, DB: db, Files: files, ClientTokens: []string{testToken},
-		Redact: redact, Providers: h.provs, Clock: h.clock, Logf: t.Logf})
+		Redact: redact, Providers: h.provs, Clock: h.clock, Logf: t.Logf, StatusAPI: h.testStatusAPI()})
 	if err != nil {
 		t.Fatal(err)
 	}
