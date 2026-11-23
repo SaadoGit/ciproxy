@@ -1,0 +1,25 @@
+version: 1
+project: example-app
+defaults:
+  timeout: 45m
+jobs:
+  fast:
+    requires: {os: linux}
+    cache:
+      - {key: 'deps-{{os}}-{{hash "deps.lock"}}', paths: [.cache/deps]}
+    run:
+      - ./build.sh
+  ios:
+    requires: {os: macos, arch: arm64}
+    run:
+      - xcodebuild -scheme App build
+  publish:
+    requires: {os: linux, min_trust: local}
+    secrets: [NUGET_KEY]
+    run:
+      - ./publish.sh
+  deploy:
+    requires: {os: linux, min_trust: local}
+    secrets: [NUGET_KEY, DEPLOY_TOKEN]
+    run:
+      - ./deploy.sh
