@@ -75,6 +75,22 @@ func installStallHelper(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
+// helperOutlives reports whether the helper is still alive teardownGrace
+// after the call returned. The tree is killed before the call returns, but
+// on Windows the job counts a killed process as gone a moment before its
+// process object is signalled; the defect this catches is a helper that
+// keeps running for minutes, until git's own low-speed limit.
+func helperOutlives(pid int) bool {
+	for deadline := time.Now().Add(teardownGrace); helperAlive(pid); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			return true
+		}
+	}
+	return false
+}
+
+const teardownGrace = time.Second
+
 func readPid(t *testing.T, file string) int {
 	t.Helper()
 	b, err := os.ReadFile(file)
@@ -120,7 +136,7 @@ func TestRemote_TimeoutKillsTheWholeGitTree(t *testing.T) {
 			if !errors.Is(err, ErrRemoteTimeout) || time.Since(start) > 10*time.Second {
 				t.Fatalf("%s = %v after %s, want ErrRemoteTimeout", name, err, time.Since(start))
 			}
-			if pid := readPid(t, pidfile); helperAlive(pid) {
+			if pid := readPid(t, pidfile); helperOutlives(pid) {
 				t.Fatalf("the remote helper (pid %d) outlived the timed-out git %s", pid, name)
 			}
 			if err := os.RemoveAll(hub); err != nil {
@@ -153,7 +169,7 @@ func TestRemote_TimeoutKillsTheWholeGitTree(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("FetchHeads did not return after its context was cancelled")
 		}
-		if pid := readPid(t, pidfile); helperAlive(pid) {
+		if pid := readPid(t, pidfile); helperOutlives(pid) {
 			t.Fatalf("the remote helper (pid %d) outlived the cancelled fetch", pid)
 		}
 		if err := os.RemoveAll(hub); err != nil {
