@@ -165,3 +165,25 @@ Everything below was decided while building M1 (units U1.0–U1.10) and is folde
 | Fence during a graceful stop | `execjob.Spec.Fence` escalates a graceful cancel to an immediate kill, so "kills the job's tree immediately" holds even during the 10s grace |
 | Unacknowledged leases | The worker lists once (as `starting`) any lease it cannot or will not run, so the hub stops re-sending it and it expires `lost`. Residual: the hub re-sends an unacknowledged lease indefinitely by design; liveness relies on the worker listing it |
 | Sync answers | Only a decoded `200` moves the deadline; `503`, any other non-2xx, an undecodable body or a transport error is a failed sync (C1-7) |
+
+### C2 fold-back: settled where DESIGN was silent (no observable contract changed)
+
+| Area | Decision |
+|---|---|
+| contain | The journal hook is called twice (before launch; again once the process exists, before user code — still suspended on Windows) because a pid exists only after creation. `Wait` returns only when the tree is gone (it kills leftovers). `LeaderStart` is boot-scoped (Linux `boot_id` hash in its high bits; macOS compares with `kern.boottime`), so a journal entry from another boot is never swept; PGID ≤ 1 and the worker's own group are refused. Windows: `os/exec` with `CREATE_SUSPENDED\|CREATE_NEW_PROCESS_GROUP`, main thread found by a toolhelp thread walk and resumed after the Job Object assignment and the second journal call (A5, no cgo). Docker: `rm -f` by label until two listings 200ms apart are empty; the residual window of a create finishing later is a declared limit, removed by the next start's sweep |
+| sysload | Linux `/proc/loadavg` ÷ CPUs and `MemAvailable`; macOS `vm.loadavg` ÷ `hw.ncpu` and free+speculative+purgeable+file-backed pages; Windows `GetSystemTimes` deltas and `GlobalMemoryStatusEx` (lazy kernel32); disk free to caller. CPU clamped to 0..1 |
+| workspace | `clean` = `git clean -ffdx` (nested repositories removed too); `reuse` = `git clean -ffd` (ignored files survive, other untracked files do not); declared in-workspace caches spared by anchored patterns; a cache path of `.` or escaping with `..` fails the acquire; a broken worktree is rebuilt |
+| execjob / exec | Env precedence base < `CI=true` < job `env` < secrets; container jobs may not set `PATH`, `HOME`, `USERPROFILE`, `DOCKER_*`. Timeout is one budget from the first process start, exit 124. A cancel writes no result file; `Spec.Fence` escalates to an immediate kill. `exec --plan` prints one JSON line `{key, restore_key, paths}` (the M3 stub contract freezes it). `exec` reads declared secrets from the process environment by name; a missing one exits 64 |
+| client | `run --json` `attempts` is a count; a hub-side manifest error exits 64; 401/404 from the hub exit 64; calls retry up to 20s on transport errors and `503`; a `409 stale` on the bundle upload exits 79; `init --local` never overwrites and stores generated tokens in 0600 `file:` refs; `config.yaml` is optional for the client |
+| workerd | A job that cannot run posts no result (the lease expires `lost`; with R6-1 it is retried, also on the same worker); a hub cancel posts `failed`, exit 143, `artifacts` absent (the hub maps it to `canceled`); shutdown posts no result; `accepting` returns below 0.9 × `max_cpu` and at 1.25 × the memory floor; a startup sweep that keeps failing exits non-zero with the journal kept |
+
+Known open issue (for M4): `ciproxy worker` fails closed after ~8s when the `docker` CLI is installed but its daemon does not answer, even for native-only jobs, because the startup sweep cannot list containers. Safe, but hostile to the quickstart; to be softened (only fail closed when the journal holds a container entry) before M4's README.
+
+### Advisory size (W4) at or above +50% in M2
+
+| Package | Lines / budget | Answer |
+|---|---|---|
+| contain | 660 / 350 | Three platforms plus Docker behind one API; the zombie-aware group check (a worker in a container without an init would otherwise hang in `Wait`); boot-scoped sweep safety |
+| workerd | 936 / 400 | Bundle fetch with the full-bundle retry, the log poster with rewind and `complete=1`, artifact upload, cancel/shutdown settlement, the journal, the dual-clock fence, the once-listing of unrun leases, the CA-aware HTTP client |
+| cli | 1877 / 850 | Seven commands now live here (`hub`, `worker`, `run`, `exec`, `status`, `cancel`, `providers`, `init`); `run` alone carries submit, bundle upload with retry, the log loop across attempts, artifacts, `--json` and the exit-code mapping |
+| sysload | 200 / 150 | Three OS sources; under the +50% line |
