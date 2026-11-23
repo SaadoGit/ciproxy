@@ -1,0 +1,87 @@
+package cli
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"github.com/ciproxy/ciproxy/internal/wire"
+)
+
+// Providers is `ciproxy providers [--probe ID] [--set-used ID=MIN] [--json]`:
+// health, quota and overage of every provider; --probe asks one provider now;
+// --set-used corrects the minutes the ledger holds for the current period.
+// --json prints an array of provider objects: all of them, or the ones the
+// flags acted on.
+func Providers(args []string, stdout, stderr io.Writer) int {
+	set := flag.NewFlagSet("providers", flag.ContinueOnError)
+	set.SetOutput(stderr)
+	probe := set.String("probe", "", "probe provider `ID` now and show what it reports")
+	setUsed := set.String("set-used", "", "set the used minutes of provider ID's current period, as `ID=MIN`")
+	asJSON := set.Bool("json", false, "print JSON")
+	pos, code, ok := parseFlags(set, args)
+	if !ok {
+		return code
+	}
+	if len(pos) > 0 {
+		return fail(stderr, "providers", usagef("unexpected arguments"))
+	}
+	var usedID string
+	var usedMin float64
+	if *setUsed != "" {
+		id, val, found := strings.Cut(*setUsed, "=")
+		m, err := strconv.ParseFloat(val, 64)
+		if !found || id == "" || err != nil || m < 0 {
+			return fail(stderr, "providers", usagef("--set-used wants ID=MIN with MIN a number of minutes, 0 or more"))
+		}
+		usedID, usedMin = id, m
+	}
+	c, err := loadClient()
+	if err != nil {
+		return fail(stderr, "providers", err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	var shown []wire.ProviderStatus
+	if usedID != "" {
+		p, err := c.setUsed(ctx, usedID, usedMin)
+		if err != nil {
+			return fail(stderr, "providers", err)
+		}
+		shown = append(shown, p)
+	}
+	if *probe != "" {
+		p, err := c.probe(ctx, *probe)
+		if err != nil {
+			return fail(stderr, "providers", err)
+		}
+		shown = append(shown, p)
+	}
+	if shown == nil {
+		st, err := c.status(ctx)
+		if err != nil {
+			return fail(stderr, "providers", err)
+		}
+		shown = st.Providers
+	}
+	if *asJSON {
+		if shown == nil {
+			shown = []wire.ProviderStatus{}
+		}
+		_ = writeJSON(stdout, shown)
+		return exitOK
+	}
+	if len(shown) == 0 {
+		fmt.Fprintln(stdout, "no providers configured")
+		return exitOK
+	}
+	printProviders(stdout, shown, *probe != "")
+	return exitOK
+}
