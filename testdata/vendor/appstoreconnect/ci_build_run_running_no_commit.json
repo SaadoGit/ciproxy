@@ -1,0 +1,18 @@
+{
+  "data": {
+    "type": "ciBuildRuns",
+    "id": "33333333-aaaa-bbbb-cccc-000000000003",
+    "attributes": {
+      "number": 17,
+      "createdDate": "2026-01-01T10:00:03Z",
+      "startedDate": "2026-01-01T10:00:40Z",
+      "finishedDate": null,
+      "sourceCommit": null,
+      "isPullRequestBuild": false,
+      "executionProgress": "RUNNING",
+      "completionStatus": null,
+      "startReason": "MANUAL",
+      "cancelReason": null
+    }
+  }
+}

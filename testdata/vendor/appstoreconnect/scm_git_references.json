@@ -1,0 +1,16 @@
+{
+  "data": [
+    {
+      "type": "scmGitReferences",
+      "id": "22222222-aaaa-bbbb-cccc-000000000002",
+      "attributes": {"name": "_ciproxy/01hzx3k9m2n4p5q6r7s8t9v0w1", "canonicalName": "refs/heads/_ciproxy/01hzx3k9m2n4p5q6r7s8t9v0w1", "isDeleted": false, "kind": "BRANCH"}
+    },
+    {
+      "type": "scmGitReferences",
+      "id": "22222222-aaaa-bbbb-cccc-000000000009",
+      "attributes": {"name": "main", "canonicalName": "refs/heads/main", "isDeleted": false, "kind": "BRANCH"}
+    }
+  ],
+  "links": {"self": "https://api.appstoreconnect.apple.com/v1/scmRepositories/44444444-aaaa-bbbb-cccc-000000000004/gitReferences"},
+  "meta": {"paging": {"total": 2, "limit": 50}}
+}

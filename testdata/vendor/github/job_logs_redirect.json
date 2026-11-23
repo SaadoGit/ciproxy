@@ -1,0 +1,7 @@
+{
+  "status": 302,
+  "headers": {
+    "Location": "https://ci.example.com/blob/logs/77001.txt?sig=EXAMPLESIG&exp=1767265200"
+  },
+  "body": null
+}

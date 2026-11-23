@@ -1,0 +1,5 @@
+{
+  "data": [
+    {"type": "ciWorkflows", "id": "11111111-aaaa-bbbb-cccc-000000000001", "attributes": {"name": "example-app fast", "isEnabled": true}}
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "data": [
+    {
+      "type": "scmGitReferences",
+      "id": "22222222-aaaa-bbbb-cccc-000000000009",
+      "attributes": {"name": "main", "canonicalName": "refs/heads/main", "isDeleted": false, "kind": "BRANCH"}
+    }
+  ],
+  "links": {"self": "https://api.appstoreconnect.apple.com/v1/scmRepositories/44444444-aaaa-bbbb-cccc-000000000004/gitReferences"},
+  "meta": {"paging": {"total": 1, "limit": 50}}
+}

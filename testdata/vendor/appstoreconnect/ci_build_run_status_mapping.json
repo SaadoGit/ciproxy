@@ -1,0 +1,9 @@
+[
+  {"executionProgress": "PENDING",  "completionStatus": null,        "expect": "queued"},
+  {"executionProgress": "RUNNING",  "completionStatus": null,        "expect": "running"},
+  {"executionProgress": "COMPLETE", "completionStatus": "SUCCEEDED", "expect": "passed"},
+  {"executionProgress": "COMPLETE", "completionStatus": "FAILED",    "expect": "failed", "exit_code": 1},
+  {"executionProgress": "COMPLETE", "completionStatus": "ERRORED",   "expect": "infra_error"},
+  {"executionProgress": "COMPLETE", "completionStatus": "SKIPPED",   "expect": "infra_error"},
+  {"executionProgress": "COMPLETE", "completionStatus": "CANCELED",  "expect": "canceled"}
+]

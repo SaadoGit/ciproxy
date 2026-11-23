@@ -1,0 +1,14 @@
+[
+  {"status": "queued",    "expect": "queued"},
+  {"status": "preparing", "expect": "running"},
+  {"status": "fetching",  "expect": "running"},
+  {"status": "building",  "expect": "running"},
+  {"status": "testing",   "expect": "running"},
+  {"status": "publishing","expect": "running"},
+  {"status": "finishing", "expect": "running"},
+  {"status": "finished",  "expect": "passed"},
+  {"status": "failed",    "expect": "failed"},
+  {"status": "timeout",   "expect": "failed"},
+  {"status": "canceled",  "expect": "canceled"},
+  {"status": "skipped",   "expect": "infra_error"}
+]

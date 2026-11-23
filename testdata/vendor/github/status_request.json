@@ -1,0 +1,6 @@
+{
+  "state": "success",
+  "context": "ciproxy/fast",
+  "description": "passed on example-runner",
+  "target_url": "https://ci.example.com/runs/01hzx3k9m2n4p5q6r7s8t9v0w1"
+}

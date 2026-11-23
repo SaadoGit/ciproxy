@@ -1,0 +1,9 @@
+[
+  {"status": "queued",      "conclusion": null,              "expect": "queued"},
+  {"status": "in_progress", "conclusion": null,              "expect": "running"},
+  {"status": "completed",   "conclusion": "success",         "expect": "passed"},
+  {"status": "completed",   "conclusion": "failure",         "expect": "failed"},
+  {"status": "completed",   "conclusion": "timed_out",       "expect": "failed"},
+  {"status": "completed",   "conclusion": "cancelled",       "expect": "canceled"},
+  {"status": "completed",   "conclusion": "startup_failure", "expect": "error:invalid"}
+]

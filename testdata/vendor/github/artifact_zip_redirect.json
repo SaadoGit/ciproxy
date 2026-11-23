@@ -1,0 +1,7 @@
+{
+  "status": 302,
+  "headers": {
+    "Location": "https://ci.example.com/blob/artifacts/5501.zip?sig=EXAMPLESIG&exp=1767265200"
+  },
+  "body": null
+}

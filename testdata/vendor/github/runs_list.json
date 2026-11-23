@@ -1,0 +1,35 @@
+{
+  "total_count": 2,
+  "workflow_runs": [
+    {
+      "id": 9001,
+      "name": "ciproxy",
+      "display_title": "ciproxy 01hzx3k9m2n4p5q6r7s8t9v0w1",
+      "event": "workflow_dispatch",
+      "status": "queued",
+      "conclusion": null,
+      "workflow_id": 4242,
+      "head_branch": "main",
+      "head_sha": "89abcdef0123456789abcdef0123456789abcdef",
+      "run_attempt": 1,
+      "created_at": "2026-01-01T10:00:03Z",
+      "url": "https://api.github.com/repos/example-org/example-app/actions/runs/9001",
+      "html_url": "https://github.com/example-org/example-app/actions/runs/9001"
+    },
+    {
+      "id": 8999,
+      "name": "ciproxy",
+      "display_title": "Release 1.2.0",
+      "event": "workflow_dispatch",
+      "status": "completed",
+      "conclusion": "success",
+      "workflow_id": 4242,
+      "head_branch": "main",
+      "head_sha": "89abcdef0123456789abcdef0123456789abcdef",
+      "run_attempt": 1,
+      "created_at": "2026-01-01T09:58:00Z",
+      "url": "https://api.github.com/repos/example-org/example-app/actions/runs/8999",
+      "html_url": "https://github.com/example-org/example-app/actions/runs/8999"
+    }
+  ]
+}

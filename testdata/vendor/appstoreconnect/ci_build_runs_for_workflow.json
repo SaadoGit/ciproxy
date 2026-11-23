@@ -1,0 +1,20 @@
+{
+  "data": [
+    {
+      "type": "ciBuildRuns",
+      "id": "33333333-aaaa-bbbb-cccc-000000000003",
+      "attributes": {"number": 17, "createdDate": "2026-01-01T10:00:03Z", "executionProgress": "RUNNING", "completionStatus": null},
+      "relationships": {"sourceBranchOrTag": {"data": {"type": "scmGitReferences", "id": "22222222-aaaa-bbbb-cccc-000000000002"}}}
+    },
+    {
+      "type": "ciBuildRuns",
+      "id": "33333333-aaaa-bbbb-cccc-000000000001",
+      "attributes": {"number": 16, "createdDate": "2026-01-01T08:00:00Z", "executionProgress": "COMPLETE", "completionStatus": "SUCCEEDED"},
+      "relationships": {"sourceBranchOrTag": {"data": {"type": "scmGitReferences", "id": "22222222-aaaa-bbbb-cccc-000000000009"}}}
+    }
+  ],
+  "included": [
+    {"type": "scmGitReferences", "id": "22222222-aaaa-bbbb-cccc-000000000002", "attributes": {"name": "_ciproxy/01hzx3k9m2n4p5q6r7s8t9v0w1"}},
+    {"type": "scmGitReferences", "id": "22222222-aaaa-bbbb-cccc-000000000009", "attributes": {"name": "main"}}
+  ]
+}
