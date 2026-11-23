@@ -24,11 +24,16 @@ package contain
 
 import (
 	"errors"
+	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
 	"time"
 )
-
-var errNotImplemented = errors.New("contain: not implemented")
 
 // KillGrace is how long Kill waits between the polite signal and the forced
 // one on Unix (§6.4). Windows has no polite signal: Kill is TerminateJobObject.
@@ -138,9 +143,34 @@ type Exit struct {
 // Proc is a started, contained process tree. All methods are safe to call
 // from several goroutines and are idempotent.
 type Proc struct {
-	// Unexported fields are added by U2.3a: the leader, the group or Job
-	// Object handle, the container label, the output copier.
+	cmd    *exec.Cmd
+	sys    sysTree    // the group (Unix) or Job Object (Windows)
+	docker *dockerCtl // nil for a native process
+
+	exited  chan struct{} // closed by the reaper once the leader is reaped
+	waitErr error         // cmd.Wait's error, readable after exited
+	copied  chan struct{} // closed when the output copier ends; nil without Output
+	outR    *os.File
+
+	mu         sync.Mutex
+	gone       bool      // the leader is reaped and the tree is empty: never signal again
+	graceUntil time.Time // Kill's grace: Wait does not SIGKILL the leftovers before it
+
+	waitOnce sync.Once
+	exit     Exit
+	err      error
 }
+
+// Polling cadence of the "is the tree gone" checks, and how long Wait lets
+// the output drain once the tree is empty (only a process that escaped the
+// tree, e.g. with setsid, can still hold the pipe then; §6.1 declared limit).
+const (
+	pollEvery    = 10 * time.Millisecond
+	drainTimeout = 5 * time.Second
+)
+
+// killGrace is KillGrace; tests shorten it.
+var killGrace = KillGrace
 
 // Start launches c already contained and returns once the process exists.
 //
@@ -151,7 +181,83 @@ type Proc struct {
 //   - Container: the docker client is started like a native process, labeled
 //     as described on Container.
 func Start(c Cmd) (*Proc, error) {
-	return nil, errNotImplemented
+	p := &Proc{exited: make(chan struct{})}
+	path, args := c.Path, c.Args
+	entry := Entry{Lease: c.Attempt}
+	if c.Container != nil {
+		d, argv, err := dockerRun(c)
+		if err != nil {
+			return nil, err
+		}
+		p.docker, path, args = d, "docker", argv
+		entry.Label = d.label
+	}
+	if len(args) == 0 {
+		return nil, errors.New("contain: empty Args")
+	}
+	bin, err := lookPath(path, c.Env)
+	if err != nil {
+		return nil, err
+	}
+	if p.docker != nil {
+		p.docker.bin = bin
+	}
+	env := c.Env
+	if env == nil {
+		env = []string{} // nil would inherit the worker's environment
+	}
+	cmd := &exec.Cmd{Path: bin, Args: args, Dir: c.Dir, Env: env}
+
+	if c.Journal != nil {
+		if err := c.Journal(entry); err != nil {
+			return nil, fmt.Errorf("contain: journal: %w", err)
+		}
+	}
+	var outW *os.File
+	if c.Output != nil {
+		if p.outR, outW, err = os.Pipe(); err != nil {
+			return nil, fmt.Errorf("contain: %w", err)
+		}
+		cmd.Stdout, cmd.Stderr = outW, outW
+	}
+	ready := func(pid int, leaderStart int64) error {
+		if c.Journal == nil {
+			return nil
+		}
+		entry.PGID, entry.LeaderStart = pid, leaderStart
+		if err := c.Journal(entry); err != nil {
+			return fmt.Errorf("contain: journal: %w", err)
+		}
+		return nil
+	}
+	p.sys, err = startContained(cmd, ready)
+	if outW != nil {
+		outW.Close() // the child holds its own copy
+	}
+	if err != nil {
+		if p.outR != nil {
+			p.outR.Close()
+		}
+		if p.docker != nil {
+			err = errors.Join(err, p.docker.removeAll()) // the client may have created it
+		}
+		return nil, err
+	}
+	p.cmd = cmd
+	if p.outR != nil {
+		p.copied = make(chan struct{})
+		go func() {
+			defer close(p.copied)
+			if _, err := io.Copy(c.Output, p.outR); err != nil {
+				io.Copy(io.Discard, p.outR) // keep the pipe drained so the job never blocks
+			}
+		}()
+	}
+	go func() {
+		p.waitErr = cmd.Wait()
+		close(p.exited)
+	}()
+	return p, nil
 }
 
 // Wait blocks until the leader has exited and the output has been fully
@@ -159,7 +265,42 @@ func Start(c Cmd) (*Proc, error) {
 // tree runs when it returns. It returns an error only when the wait itself
 // failed, never for a non-zero exit.
 func (p *Proc) Wait() (Exit, error) {
-	return Exit{}, errNotImplemented
+	p.waitOnce.Do(func() {
+		<-p.exited
+		for !p.checkGone() { // kill the leftovers until the tree is empty
+			p.mu.Lock()
+			if !p.gone && !time.Now().Before(p.graceUntil) {
+				p.sys.signal(true)
+			}
+			p.mu.Unlock()
+			time.Sleep(pollEvery)
+		}
+		if p.copied != nil {
+			select {
+			case <-p.copied:
+			case <-time.After(drainTimeout):
+				p.outR.Close()
+				<-p.copied
+			}
+			p.outR.Close()
+		}
+		var errs []error
+		if p.docker != nil {
+			errs = append(errs, p.docker.removeAll())
+		}
+		var ee *exec.ExitError
+		if p.waitErr != nil && !errors.As(p.waitErr, &ee) {
+			errs = append(errs, fmt.Errorf("contain: wait: %w", p.waitErr))
+		}
+		if st := p.cmd.ProcessState; st != nil {
+			p.exit = exitOf(st)
+		}
+		p.err = errors.Join(errs...)
+		p.mu.Lock()
+		p.sys.release()
+		p.mu.Unlock()
+	})
+	return p.exit, p.err
 }
 
 // Kill stops the tree gracefully, for cancel and timeout: SIGTERM to the
@@ -169,7 +310,19 @@ func (p *Proc) Wait() (Exit, error) {
 // It returns when the tree is gone, so it can block for KillGrace. Run it
 // beside Wait, not instead of it.
 func (p *Proc) Kill() error {
-	return errNotImplemented
+	if p.docker != nil {
+		return p.stopContainer()
+	}
+	p.mu.Lock()
+	p.graceUntil = time.Now().Add(killGrace)
+	p.mu.Unlock()
+	p.signal(false)
+	if p.waitGone(killGrace) {
+		return nil
+	}
+	p.signal(true)
+	p.waitGone(0)
+	return nil
 }
 
 // Fence stops the tree at once, with no grace: SIGKILL to the group,
@@ -177,7 +330,69 @@ func (p *Proc) Kill() error {
 // the answer to a stale session; it returns after the kill is issued, and
 // Wait observes the death.
 func (p *Proc) Fence() error {
-	return errNotImplemented
+	if p.docker != nil {
+		return p.stopContainer()
+	}
+	p.mu.Lock()
+	p.graceUntil = time.Time{} // a fence ends any grace a Kill granted
+	p.mu.Unlock()
+	p.signal(true)
+	return nil
+}
+
+// stopContainer kills the docker client first, so it can send no further
+// request (a create in flight is what races a cancel), then removes every
+// container carrying the attempt label until none remains.
+func (p *Proc) stopContainer() error {
+	p.signal(true)
+	p.waitGone(0)
+	return p.docker.removeAll()
+}
+
+// signal sends the polite (force=false) or forced kill to the whole tree,
+// unless the tree is already known gone (its number may be reused then).
+func (p *Proc) signal(force bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.gone {
+		p.sys.signal(force)
+	}
+}
+
+// checkGone reports whether the leader is reaped and nothing of the tree is
+// alive, and latches that fact.
+func (p *Proc) checkGone() bool {
+	select {
+	case <-p.exited:
+	default:
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.gone && !p.sys.alive() {
+		p.gone = true
+	}
+	return p.gone
+}
+
+// waitGone polls checkGone until it holds or limit passes (0 = no limit).
+func (p *Proc) waitGone(limit time.Duration) bool {
+	var deadline <-chan time.Time
+	if limit > 0 {
+		t := time.NewTimer(limit)
+		defer t.Stop()
+		deadline = t.C
+	}
+	tick := time.NewTicker(pollEvery)
+	defer tick.Stop()
+	for !p.checkGone() {
+		select {
+		case <-tick.C:
+		case <-deadline:
+			return false
+		}
+	}
+	return true
 }
 
 // Sweep cleans up after a dead worker process; workerd calls it at start,
@@ -195,11 +410,47 @@ func (p *Proc) Fence() error {
 //
 // A failure on one entry does not stop the sweep; the errors are joined.
 func Sweep(entries []Entry, workerID string) error {
-	return errNotImplemented
+	var errs []error
+	for _, e := range entries {
+		if e.PGID > 0 {
+			errs = append(errs, sweepNative(e))
+		}
+	}
+	errs = append(errs, sweepContainers(workerID))
+	return errors.Join(errs...)
+}
+
+// lookPath resolves name on the PATH found in env (not the worker's own PATH:
+// nothing is inherited). Relative PATH entries are ignored.
+func lookPath(name string, env []string) (string, error) {
+	if strings.ContainsRune(name, os.PathSeparator) || strings.ContainsRune(name, '/') {
+		return name, nil
+	}
+	path := ""
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		if k == "PATH" || (runtime.GOOS == "windows" && strings.EqualFold(k, "PATH")) {
+			path = v
+		}
+	}
+	for _, dir := range filepath.SplitList(path) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		if p, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("contain: %q not found on the PATH of Cmd.Env", name)
 }
 
 // DockerAvailable reports whether `docker` is on PATH and its daemon answers.
 // workerd uses it for the Docker capability, and Docker tests use it to skip.
 func DockerAvailable() bool {
-	return false
+	bin, err := exec.LookPath("docker")
+	if err != nil {
+		return false
+	}
+	_, err = dockerOut(bin, nil, "version", "--format", "{{.Server.Version}}")
+	return err == nil
 }
