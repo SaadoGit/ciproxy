@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/ciproxy/ciproxy/internal/manifest"
@@ -27,8 +29,6 @@ import (
 // State vocabularies live in wire (wire.RunState, wire.LegState, …) so the
 // store and the run view share one definition. remote_refs transitions and
 // the commit-status outbox (legs.status_reported) arrive in M3.
-
-var errNotImplemented = errors.New("store: not implemented")
 
 var (
 	// ErrStale: a guard failed; the call changed nothing (§4.1).
@@ -238,7 +238,41 @@ type NewRun struct {
 // existing run untouched with created = false (a replay supersedes nothing).
 // Effects: run inserted pending, or straight through MarkSourceReady.
 func (db *DB) SubmitRun(ctx context.Context, in NewRun) (run Run, created bool, err error) {
-	return Run{}, false, errNotImplemented
+	err = db.update(ctx, func(t *txn) error {
+		existing, err := one(ctx, t.query(), scanRun, selectRun+" WHERE submission_id = ?", in.SubmissionID)
+		if err == nil {
+			run = existing
+			return nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		flags, err := json.Marshal(in.Flags)
+		if err != nil {
+			return fmt.Errorf("store: run flags: %w", err)
+		}
+		if _, err := t.exec(`INSERT INTO runs (id, submission_id, project, target, branch, commit_sha,
+			source_state, state, flags_json, created_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', 'active', ?, ?)`,
+			in.ID, in.SubmissionID, in.Project, in.Target, in.Branch, in.CommitSHA, string(flags), unix0(in.Now)); err != nil {
+			return err
+		}
+		t.touch(in.ID)
+		if in.Ready != nil {
+			if err := t.markSourceReady(in.ID, *in.Ready); err != nil {
+				return err
+			}
+		}
+		created = true
+		if err := t.flush(); err != nil {
+			return err
+		}
+		run, err = one(ctx, t.query(), scanRun, selectRun+" WHERE id = ?", in.ID)
+		return err
+	})
+	if err != nil {
+		return Run{}, false, err
+	}
+	return run, created, nil
 }
 
 // SourceReady is the input of MarkSourceReady, all computed by the hub from
@@ -266,7 +300,7 @@ type NewLeg struct {
 // active runs of the key canceled superseded, or this run canceled if a newer
 // one is active), then Advance.
 func (db *DB) MarkSourceReady(ctx context.Context, runID string, in SourceReady) error {
-	return errNotImplemented
+	return db.update(ctx, func(t *txn) error { return t.markSourceReady(runID, in) })
 }
 
 // Advance (§4.1, §4.2). Guard: none. Effects, to a fixpoint: blocked legs go
@@ -275,7 +309,7 @@ func (db *DB) MarkSourceReady(ctx context.Context, runID string, in SourceReady)
 // skipped (dep_failed, through the whole DAG); run state derived; version++.
 // The other transitions run the same step inside their own transaction.
 func (db *DB) Advance(ctx context.Context, runID string, now time.Time) error {
-	return errNotImplemented
+	return db.update(ctx, func(t *txn) error { return t.advance(runID, now) })
 }
 
 // Claim is the input of ClaimLeg: the router's decision plus the numbers the
@@ -305,7 +339,68 @@ type Claim struct {
 // of the period and its start stored in reserved_period_start, leg assigned
 // with attempt_id set.
 func (db *DB) ClaimLeg(ctx context.Context, in Claim) (Attempt, error) {
-	return Attempt{}, errNotImplemented
+	var out Attempt
+	err := db.update(ctx, func(t *txn) error {
+		d, err := one(ctx, t.query(), scanLegDetail, selectLegDetail+" WHERE l.id = ?", in.LegID)
+		if err != nil {
+			return err
+		}
+		if d.Leg.State != wire.LegQueued || d.Run.State != wire.RunActive {
+			return ErrStale
+		}
+		var seq, live int
+		if err := t.row(`SELECT COALESCE(MAX(seq), 0) FROM attempts WHERE leg_id = ?`, []any{in.LegID}, &seq); err != nil {
+			return err
+		}
+		if seq >= 2 { // at most two attempts per leg (§4.2)
+			return ErrStale
+		}
+		if err := t.row(`SELECT COUNT(*) FROM attempts WHERE provider_id = ? AND state IN `+liveStates,
+			[]any{in.ProviderID}, &live); err != nil {
+			return err
+		}
+		if live >= in.Capacity {
+			return ErrStale
+		}
+		var reserved float64
+		var period any
+		if q := in.Quota; q != nil {
+			if err := t.ensurePeriod(in.ProviderID, *q); err != nil {
+				return err
+			}
+			var used, res, limit float64
+			if err := t.row(`SELECT used_min, reserved_min, limit_min FROM provider_quotas
+				WHERE provider_id = ? AND period_start = ?`, []any{in.ProviderID, q.Start.Unix()}, &used, &res, &limit); err != nil {
+				return err
+			}
+			if in.HardStop && used+res+in.EstMin > limit {
+				return ErrStale
+			}
+			if _, err := t.exec(`UPDATE provider_quotas SET reserved_min = reserved_min + ?
+				WHERE provider_id = ? AND period_start = ?`, in.EstMin, in.ProviderID, q.Start.Unix()); err != nil {
+				return err
+			}
+			reserved, period = in.EstMin, q.Start.Unix()
+		}
+		if _, err := t.exec(`INSERT INTO attempts (id, leg_id, seq, provider_id, platform, state,
+			lease_expires_at, reserved_min, reserved_period_start, created_at)
+			VALUES (?, ?, ?, ?, ?, 'dispatching', ?, ?, ?, ?)`,
+			in.AttemptID, in.LegID, seq+1, in.ProviderID, in.Platform, unix(in.LeaseExpiresAt),
+			reserved, period, unix0(in.Now)); err != nil {
+			return err
+		}
+		if err := t.cas(`UPDATE legs SET state = 'assigned', attempt_id = ?, result_attempt_id = ?
+			WHERE id = ? AND state = 'queued'`, in.AttemptID, in.AttemptID, in.LegID); err != nil {
+			return err
+		}
+		t.touch(d.Run.ID)
+		out, err = one(ctx, t.query(), scanAttempt, selectAttemptOnly+" WHERE a.id = ?", in.AttemptID)
+		return err
+	})
+	if err != nil {
+		return Attempt{}, err
+	}
+	return out, nil
 }
 
 // Dispatched is the handle MarkDispatched persists, split across columns.
@@ -318,7 +413,10 @@ type Dispatched struct {
 // MarkDispatched (§4.1, §3.3). Guard: attempt dispatching. Effects: handle
 // persisted (also for a handle adopted by Reconcile), attempt running.
 func (db *DB) MarkDispatched(ctx context.Context, attemptID string, h Dispatched, now time.Time) error {
-	return errNotImplemented
+	return db.update(ctx, func(t *txn) error {
+		return t.attemptCAS(attemptID, `UPDATE attempts SET state = 'running', external_id = ?, external_url = ?,
+			handle_json = ? WHERE id = ? AND state = 'dispatching'`, h.ExternalID, h.URL, rawJSON(h.Data), attemptID)
+	})
 }
 
 // LeaseFence names the worker session a lease call comes from.
@@ -330,16 +428,34 @@ type LeaseFence struct {
 
 // SendLease (§4.1, §5.2 Lease). Guard: attempt live and of the fence's
 // provider, lease_acked = 0, session_epoch unset or equal to the fence's,
-// lease_expires_at > now (an expired lease is never sent). Effects: bound to
-// the epoch; lease_expires_at = expiresAt (receive time + 60s).
+// lease_expires_at > now (an expired lease is never sent), and no cancel
+// requested: an unsent lease of a canceled run is never sent, and its
+// claim-time expiry finalizes it lost (the leg stays canceled). Effects:
+// bound to the epoch; lease_expires_at = expiresAt (receive time + 60s).
 func (db *DB) SendLease(ctx context.Context, f LeaseFence, expiresAt, now time.Time) error {
-	return errNotImplemented
+	if f.Epoch <= 0 {
+		return ErrStale
+	}
+	return db.update(ctx, func(t *txn) error {
+		return t.attemptCAS(f.AttemptID, `UPDATE attempts SET session_epoch = ?, lease_expires_at = ?
+			WHERE id = ? AND provider_id = ? AND state IN `+liveStates+` AND lease_acked = 0
+			AND session_epoch IN (0, ?) AND lease_expires_at > ? AND cancel_requested_at IS NULL
+			AND EXISTS (SELECT 1 FROM workers WHERE provider_id = ? AND session_epoch = ?)`,
+			f.Epoch, expiresAt.Unix(), f.AttemptID, f.ProviderID, f.Epoch, now.Unix(), f.ProviderID, f.Epoch)
+	})
 }
 
 // RenewLease (§4.1). Guard: attempt live, of the fence's provider, session
 // epoch matches. Effects: lease_expires_at = expiresAt; lease_acked = 1.
 func (db *DB) RenewLease(ctx context.Context, f LeaseFence, expiresAt time.Time) error {
-	return errNotImplemented
+	if f.Epoch <= 0 {
+		return ErrStale
+	}
+	return db.update(ctx, func(t *txn) error {
+		return t.attemptCAS(f.AttemptID, `UPDATE attempts SET lease_expires_at = ?, lease_acked = 1
+			WHERE id = ? AND provider_id = ? AND state IN `+liveStates+` AND session_epoch = ?`,
+			expiresAt.Unix(), f.AttemptID, f.ProviderID, f.Epoch)
+	})
 }
 
 // LogAppend is the input of AcceptLog.
@@ -360,14 +476,24 @@ type LogAppend struct {
 // when Complete. On ErrStale the caller reads the attempt for the
 // acknowledged offset.
 func (db *DB) AcceptLog(ctx context.Context, in LogAppend) error {
-	return errNotImplemented
+	if in.NewRawOffset < in.RawOffset || in.NewPublicBytes < 0 {
+		return fmt.Errorf("store: log cursors move backwards: raw %d -> %d", in.RawOffset, in.NewRawOffset)
+	}
+	return db.update(ctx, func(t *txn) error {
+		return t.attemptCAS(in.Fence.AttemptID, `UPDATE attempts SET raw_input_offset = ?, public_log_bytes = ?,
+			log_complete = CASE WHEN ? THEN 1 ELSE log_complete END
+			WHERE id = ? AND provider_id = ? AND state IN `+liveStates+` AND session_epoch = ?
+			AND raw_input_offset = ? AND public_log_bytes <= ?`,
+			in.NewRawOffset, in.NewPublicBytes, in.Complete, in.Fence.AttemptID, in.Fence.ProviderID,
+			in.Fence.Epoch, in.RawOffset, in.NewPublicBytes)
+	})
 }
 
 // RequestCancel (§4.1, §4.2). Guard: run active. Effects: non-terminal legs
 // canceled (user), cancel_requested_at = now on live attempts, run canceled
 // with cancel_reason. Supersede cancels through MarkSourceReady instead.
 func (db *DB) RequestCancel(ctx context.Context, runID string, reason wire.CancelReason, now time.Time) error {
-	return errNotImplemented
+	return db.update(ctx, func(t *txn) error { return t.cancelRun(runID, reason, "", now) })
 }
 
 // Finalize is the input of FinalizeAttempt.
@@ -384,7 +510,8 @@ type Finalize struct {
 	StartedAt time.Time
 	// BilledMin is computed by the caller: Progress.BilledMinutes when the
 	// adapter reports it, else ceil(wall minutes) × weight (quota package).
-	// For unknown it is the reservation, with BilledEstimated (§3.3).
+	// For unknown the store ignores both fields and bills the attempt's own
+	// reservation with billed_estimated = 1 (§3.3).
 	BilledMin       float64
 	BilledEstimated bool
 	// BillPeriod is the period containing Now, where BilledMin is added to
@@ -405,7 +532,7 @@ type Finalize struct {
 // requeue with the provider excluded, errored reasons), cache entry per §4.5,
 // Advance. A canceled leg stays canceled and gets no cache entry.
 func (db *DB) FinalizeAttempt(ctx context.Context, in Finalize) error {
-	return errNotImplemented
+	return db.update(ctx, func(t *txn) error { return t.finalize(in) })
 }
 
 // ExpireLease (§4.1, §5.2 Expiry). Guard: attempt live and lease_expires_at
@@ -413,7 +540,17 @@ func (db *DB) FinalizeAttempt(ctx context.Context, in Finalize) error {
 // FinalizeAttempt with lost, billed 0. A renewal that lands first makes it
 // ErrStale.
 func (db *DB) ExpireLease(ctx context.Context, attemptID string, armedExpiry, now time.Time) error {
-	return errNotImplemented
+	return db.update(ctx, func(t *txn) error {
+		var n int
+		if err := t.row(`SELECT COUNT(*) FROM attempts WHERE id = ? AND state IN `+liveStates+`
+			AND lease_expires_at = ?`, []any{attemptID, unix(armedExpiry)}, &n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrStale
+		}
+		return t.finalize(Finalize{AttemptID: attemptID, State: wire.AttemptLost, Now: now})
+	})
 }
 
 // ---- State changes the design implies beyond §4.1 -----------------------
@@ -423,35 +560,74 @@ func (db *DB) ExpireLease(ctx context.Context, attemptID string, armedExpiry, no
 // attempt, leg assigned. Effects: leg running; attempt started_at = startedAt
 // if unset.
 func (db *DB) MarkStarted(ctx context.Context, attemptID string, startedAt, now time.Time) error {
-	return errNotImplemented
+	return db.update(ctx, func(t *txn) error {
+		if err := t.attemptCAS(attemptID, `UPDATE legs SET state = 'running'
+			WHERE attempt_id = ? AND state = 'assigned'
+			AND EXISTS (SELECT 1 FROM attempts WHERE id = ? AND state = 'running')`, attemptID, attemptID); err != nil {
+			return err
+		}
+		_, err := t.exec(`UPDATE attempts SET started_at = COALESCE(started_at, ?) WHERE id = ?`, unix(startedAt), attemptID)
+		return err
+	})
 }
 
 // RequestAttemptCancel (§5.2 Timeout backstop at started_at + timeout + 60s):
 // Guard: attempt live, cancel_requested_at unset. Effects: cancel_requested_at
 // = now; the leg is not canceled (the attempt's outcome decides it).
 func (db *DB) RequestAttemptCancel(ctx context.Context, attemptID string, now time.Time) error {
-	return errNotImplemented
+	return db.update(ctx, func(t *txn) error {
+		return t.attemptCAS(attemptID, `UPDATE attempts SET cancel_requested_at = ?
+			WHERE id = ? AND state IN `+liveStates+` AND cancel_requested_at IS NULL`, now.Unix(), attemptID)
+	})
 }
 
 // RecordStaleResult (§4.2 last bullet): a result the lease fence rejected.
-// Guard: attempt lost. Effects: msg recorded in err_msg; the leg carries
-// outcome_unknown, since the job may have completed its side effects.
+// Guard: attempt lost. Effects: msg recorded in err_msg, and nothing else.
+// The leg is not touched: when the lost attempt ended it, FinalizeAttempt
+// already set outcome_unknown; when the leg was retried, its later outcome
+// stands.
 func (db *DB) RecordStaleResult(ctx context.Context, attemptID, msg string, now time.Time) error {
-	return errNotImplemented
+	return db.update(ctx, func(t *txn) error {
+		return t.attemptCAS(attemptID, `UPDATE attempts SET err_msg = ? WHERE id = ? AND state = 'lost'`, msg, attemptID)
+	})
 }
 
 // ExpireQueuedLeg (§4.2 "no eligible provider for queue_timeout"). Guard: leg
 // queued, run active, runnable_at still equals armedRunnableAt. Effects: leg
 // errored (no_provider), Advance.
 func (db *DB) ExpireQueuedLeg(ctx context.Context, legID string, armedRunnableAt, now time.Time) error {
-	return errNotImplemented
+	return db.update(ctx, func(t *txn) error {
+		d, err := one(ctx, t.query(), scanLegDetail, selectLegDetail+" WHERE l.id = ?", legID)
+		if err != nil {
+			return err
+		}
+		if d.Run.State != wire.RunActive || armedRunnableAt.IsZero() {
+			return ErrStale
+		}
+		if err := t.cas(`UPDATE legs SET state = 'errored', reason = 'no_provider', finished_at = ?
+			WHERE id = ? AND state = 'queued' AND runnable_at = ?`, now.Unix(), legID, armedRunnableAt.Unix()); err != nil {
+			return err
+		}
+		return t.advance(d.Run.ID, now)
+	})
 }
 
 // FailSource (§5.3 steps 3 and 4). Guard: run pending. Effects: source_state
 // failed, run errored with error = code (wire.RunError*) plus ": detail" when
 // detail is set, finished_at = now.
 func (db *DB) FailSource(ctx context.Context, runID, code, detail string, now time.Time) error {
-	return errNotImplemented
+	msg := code
+	if detail != "" {
+		msg += ": " + detail
+	}
+	return db.update(ctx, func(t *txn) error {
+		if err := t.cas(`UPDATE runs SET source_state = 'failed', state = 'errored', error = ?, finished_at = ?
+			WHERE id = ? AND source_state = 'pending' AND state = 'active'`, msg, now.Unix(), runID); err != nil {
+			return err
+		}
+		t.touch(runID)
+		return nil
+	})
 }
 
 // Hello is the input of WorkerHello: a sync with session 0.
@@ -471,7 +647,53 @@ type Hello struct {
 // reads the worker row for the 409 body. The workers row is created on the
 // first hello.
 func (db *DB) WorkerHello(ctx context.Context, in Hello) (Worker, error) {
-	return Worker{}, errNotImplemented
+	if in.BootID == "" {
+		return Worker{}, fmt.Errorf("store: hello without a boot ID")
+	}
+	var out Worker
+	err := db.update(ctx, func(t *txn) error {
+		w, err := one(ctx, t.query(), scanWorker, selectWorker+" WHERE provider_id = ?", in.ProviderID)
+		switch {
+		case errors.Is(err, ErrNotFound):
+		case err != nil:
+			return err
+		case in.BootID == w.BootID: // the reply to this hello was lost
+			out = w
+			return nil
+		case in.BootID < w.BootID: // a delayed request from a dead boot
+			return ErrStale
+		}
+		epoch := w.SessionEpoch + 1
+		tags, err := json.Marshal(nonNil(in.Caps.Tags))
+		if err != nil {
+			return fmt.Errorf("store: worker tags: %w", err)
+		}
+		if _, err := t.exec(`INSERT INTO workers (`+workerCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (provider_id) DO UPDATE SET boot_id = excluded.boot_id, session_epoch = excluded.session_epoch,
+			version = excluded.version, os = excluded.os, arch = excluded.arch, docker = excluded.docker,
+			tags_json = excluded.tags_json, slots = excluded.slots, accepting = excluded.accepting, cpu = excluded.cpu,
+			mem_free_mb = excluded.mem_free_mb, disk_free_mb = excluded.disk_free_mb, last_seen_at = excluded.last_seen_at`,
+			in.ProviderID, in.BootID, epoch, in.Version, in.Caps.OS, in.Caps.Arch, in.Caps.Docker, string(tags),
+			in.Caps.Slots, in.Load.Accepting, in.Load.CPU, in.Load.MemFreeMB, in.Load.DiskFreeMB, unix(in.Now)); err != nil {
+			return err
+		}
+		lost, err := t.ids(`SELECT id FROM attempts WHERE provider_id = ? AND state IN `+liveStates+`
+			AND session_epoch > 0 AND session_epoch < ? ORDER BY id`, in.ProviderID, epoch)
+		if err != nil {
+			return err
+		}
+		for _, id := range lost {
+			if err := t.finalize(Finalize{AttemptID: id, State: wire.AttemptLost, Now: in.Now}); err != nil {
+				return err
+			}
+		}
+		out, err = one(ctx, t.query(), scanWorker, selectWorker+" WHERE provider_id = ?", in.ProviderID)
+		return err
+	})
+	if err != nil {
+		return Worker{}, err
+	}
+	return out, nil
 }
 
 // WorkerSync is the input of RecordWorkerSync: a sync with a session.
@@ -487,28 +709,63 @@ type WorkerSync struct {
 // RecordWorkerSync (§5.2 heartbeat and backpressure). Guard: epoch equals the
 // stored session_epoch. Effects: caps, load and last_seen_at = now.
 func (db *DB) RecordWorkerSync(ctx context.Context, in WorkerSync) error {
-	return errNotImplemented
+	tags, err := json.Marshal(nonNil(in.Caps.Tags))
+	if err != nil {
+		return fmt.Errorf("store: worker tags: %w", err)
+	}
+	return db.update(ctx, func(t *txn) error {
+		return t.cas(`UPDATE workers SET version = ?, os = ?, arch = ?, docker = ?, tags_json = ?, slots = ?,
+			accepting = ?, cpu = ?, mem_free_mb = ?, disk_free_mb = ?, last_seen_at = ?
+			WHERE provider_id = ? AND session_epoch = ?`,
+			in.Version, in.Caps.OS, in.Caps.Arch, in.Caps.Docker, string(tags), in.Caps.Slots, in.Load.Accepting,
+			in.Load.CPU, in.Load.MemFreeMB, in.Load.DiskFreeMB, unix(in.Now), in.ProviderID, in.Epoch)
+	})
 }
 
 // ExtendLiveLeases (§5.2 Hub restart). Guard: none. Effects: every live
 // attempt with a lease (lease_expires_at set) gets lease_expires_at =
 // expiresAt (now + 60s).
 func (db *DB) ExtendLiveLeases(ctx context.Context, expiresAt time.Time) error {
-	return errNotImplemented
+	return db.update(ctx, func(t *txn) error {
+		runs, err := t.ids(`SELECT DISTINCT l.run_id FROM attempts a JOIN legs l ON l.id = a.leg_id
+			WHERE a.state IN ` + liveStates + ` AND a.lease_expires_at IS NOT NULL`)
+		if err != nil {
+			return err
+		}
+		if _, err := t.exec(`UPDATE attempts SET lease_expires_at = ?
+			WHERE state IN `+liveStates+` AND lease_expires_at IS NOT NULL`, expiresAt.Unix()); err != nil {
+			return err
+		}
+		for _, id := range runs {
+			t.touch(id)
+		}
+		return nil
+	})
 }
 
 // SeedProviderStatus (§4.3 startup seeding). Guard: none. Effects: the
 // provider_health row is created if missing; status_json = status (a
 // provider.Status built from config).
 func (db *DB) SeedProviderStatus(ctx context.Context, providerID string, status json.RawMessage) error {
-	return errNotImplemented
+	return db.update(ctx, func(t *txn) error {
+		_, err := t.exec(`INSERT INTO provider_health (provider_id, status_json) VALUES (?, ?)
+			ON CONFLICT (provider_id) DO UPDATE SET status_json = excluded.status_json`, providerID, rawJSON(status))
+		return err
+	})
 }
 
 // RecordProbe (§4.3, §4.4): a successful Probe. Guard: none. Effects:
 // status_json, last_probe_at = last_ok_at = now, healthy = 1 (this is what
 // ends an auth cooldown), consecutive_failures = 0.
 func (db *DB) RecordProbe(ctx context.Context, providerID string, status json.RawMessage, now time.Time) error {
-	return errNotImplemented
+	return db.update(ctx, func(t *txn) error {
+		_, err := t.exec(`INSERT INTO provider_health (provider_id, healthy, consecutive_failures, status_json,
+			last_probe_at, last_ok_at) VALUES (?, 1, 0, ?, ?, ?)
+			ON CONFLICT (provider_id) DO UPDATE SET healthy = 1, consecutive_failures = 0,
+			status_json = excluded.status_json, last_probe_at = excluded.last_probe_at, last_ok_at = excluded.last_ok_at`,
+			providerID, rawJSON(status), now.Unix(), now.Unix())
+		return err
+	})
 }
 
 // ProviderFailure is the input of RecordProviderFailure.
@@ -530,68 +787,182 @@ type ProviderFailure struct {
 // 30s × 2^(n−1) capped at 10m; quota: QuotaPeriodEnd; invalid: none),
 // last_error. Returns the new cooldown_until.
 func (db *DB) RecordProviderFailure(ctx context.Context, in ProviderFailure) (time.Time, error) {
-	return time.Time{}, errNotImplemented
+	var until time.Time
+	err := db.update(ctx, func(t *txn) error {
+		if _, err := t.exec(`INSERT INTO provider_health (provider_id) VALUES (?) ON CONFLICT DO NOTHING`, in.ProviderID); err != nil {
+			return err
+		}
+		var n int
+		var cur int64
+		var class string
+		if err := t.row(`SELECT consecutive_failures, cooldown_until, cooldown_class FROM provider_health
+			WHERE provider_id = ?`, []any{in.ProviderID}, &n, &cur, &class); err != nil {
+			return err
+		}
+		n++
+		next, unhealthy, err := cooldown(in, n)
+		if err != nil {
+			return err
+		}
+		// A failure never shortens a longer cooldown already in force.
+		if !next.IsZero() && next.Unix() > cur {
+			cur, class = next.Unix(), string(in.Class)
+		}
+		var probeAt any
+		if in.Probe {
+			probeAt = in.Now.Unix()
+		}
+		if _, err := t.exec(`UPDATE provider_health SET consecutive_failures = ?, cooldown_until = ?, cooldown_class = ?,
+			healthy = CASE WHEN ? THEN 0 ELSE healthy END, last_error = ?, last_probe_at = COALESCE(?, last_probe_at)
+			WHERE provider_id = ?`, n, cur, class, unhealthy, in.Msg, probeAt, in.ProviderID); err != nil {
+			return err
+		}
+		until = fromUnix(sql.NullInt64{Int64: cur, Valid: true})
+		return nil
+	})
+	return until, err
 }
 
 // RecordProviderSuccess (§4.4 "reset on success"): a dispatch or poll that
 // succeeded. Guard: none. Effects: consecutive_failures = 0, last_ok_at = now.
 // healthy is not restored: only a probe ends an auth cooldown.
 func (db *DB) RecordProviderSuccess(ctx context.Context, providerID string, now time.Time) error {
-	return errNotImplemented
+	return db.update(ctx, func(t *txn) error {
+		_, err := t.exec(`INSERT INTO provider_health (provider_id, last_ok_at) VALUES (?, ?)
+			ON CONFLICT (provider_id) DO UPDATE SET consecutive_failures = 0, last_ok_at = excluded.last_ok_at`,
+			providerID, now.Unix())
+		return err
+	})
 }
 
 // SetUsedMinutes (§4.4, `providers --set-used ID=MIN`). Guard: none. Effects:
 // the period row created if missing, used_min = usedMin, adjusted_at = now.
 func (db *DB) SetUsedMinutes(ctx context.Context, providerID string, period QuotaPeriod, usedMin float64, now time.Time) error {
-	return errNotImplemented
+	return db.update(ctx, func(t *txn) error {
+		if err := t.ensurePeriod(providerID, period); err != nil {
+			return err
+		}
+		_, err := t.exec(`UPDATE provider_quotas SET used_min = ?, adjusted_at = ? WHERE provider_id = ? AND period_start = ?`,
+			usedMin, now.Unix(), providerID, period.Start.Unix())
+		return err
+	})
 }
 
 // DeleteExpiredCache (§4.5 janitor). Effects: cache entries with expires_at
 // ≤ now deleted, before the janitor deletes the files they point to.
 func (db *DB) DeleteExpiredCache(ctx context.Context, now time.Time) (int64, error) {
-	return 0, errNotImplemented
+	var n int64
+	err := db.update(ctx, func(t *txn) error {
+		var err error
+		n, err = t.exec(`DELETE FROM cache_entries WHERE expires_at <= ?`, now.Unix())
+		return err
+	})
+	return n, err
 }
 
 // DeleteExpiredRuns (retention.runs, §2.3). Effects: terminal runs finished
-// before the cutoff deleted with their legs and attempts, but only when they
-// have no remote_refs row or it is deleted or moved.
+// before the cutoff deleted with their legs, attempts and the cache entries
+// those attempts back, but only when every attempt is physically terminal
+// (none dispatching or running, as §5.4 Delete) and they have no remote_refs
+// row or it is deleted or moved.
 func (db *DB) DeleteExpiredRuns(ctx context.Context, finishedBefore time.Time) (int64, error) {
-	return 0, errNotImplemented
+	var n int64
+	err := db.update(ctx, func(t *txn) error {
+		const doomed = `SELECT id FROM runs WHERE state <> 'active' AND finished_at IS NOT NULL AND finished_at < ?
+			AND NOT EXISTS (SELECT 1 FROM remote_refs r WHERE r.run_id = runs.id AND r.state NOT IN ('deleted','moved'))
+			AND NOT EXISTS (SELECT 1 FROM attempts a JOIN legs l ON l.id = a.leg_id
+				WHERE l.run_id = runs.id AND a.state IN ` + liveStates + `)`
+		cutoff := finishedBefore.Unix()
+		if _, err := t.exec(`UPDATE runs SET superseded_by = NULL WHERE superseded_by IN (`+doomed+`)`, cutoff); err != nil {
+			return err
+		}
+		// A cache hit must never point at a deleted attempt.
+		if _, err := t.exec(`DELETE FROM cache_entries WHERE attempt_id IN (SELECT a.id FROM attempts a
+			JOIN legs l ON l.id = a.leg_id WHERE l.run_id IN (`+doomed+`))`, cutoff); err != nil {
+			return err
+		}
+		if _, err := t.exec(`DELETE FROM remote_refs WHERE run_id IN (`+doomed+`)`, cutoff); err != nil {
+			return err
+		}
+		var err error
+		n, err = t.exec(`DELETE FROM runs WHERE id IN (`+doomed+`)`, cutoff)
+		return err
+	})
+	return n, err
 }
 
 // ---- Reads ---------------------------------------------------------------
 
 // GetRun returns a run with its legs and attempts, or ErrNotFound.
 func (db *DB) GetRun(ctx context.Context, runID string) (RunDetail, error) {
-	return RunDetail{}, errNotImplemented
+	// One read transaction: the run, its legs and attempts from one snapshot.
+	tx, err := db.read.BeginTx(ctx, nil)
+	if err != nil {
+		return RunDetail{}, fmt.Errorf("store: begin read: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var d RunDetail
+	if d.Run, err = one(ctx, tx.QueryContext, scanRun, selectRun+" WHERE id = ?", runID); err != nil {
+		return RunDetail{}, err
+	}
+	if d.Legs, err = many(ctx, tx.QueryContext, scanLeg, selectLeg+" WHERE run_id = ? ORDER BY id", runID); err != nil {
+		return RunDetail{}, err
+	}
+	if d.Attempts, err = many(ctx, tx.QueryContext, scanAttempt,
+		selectAttemptOnly+" WHERE l.run_id = ? ORDER BY l.id, a.seq", runID); err != nil {
+		return RunDetail{}, err
+	}
+	return d, nil
 }
 
 // RunVersion returns runs.version, the long-poll key, or ErrNotFound.
 func (db *DB) RunVersion(ctx context.Context, runID string) (int64, error) {
-	return 0, errNotImplemented
+	var v int64
+	err := db.read.QueryRowContext(ctx, `SELECT version FROM runs WHERE id = ?`, runID).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return v, err
 }
 
 // ListRuns returns the newest runs first, at most limit, without legs.
 func (db *DB) ListRuns(ctx context.Context, limit int) ([]Run, error) {
-	return nil, errNotImplemented
+	return many(ctx, db.read.QueryContext, scanRun, selectRun+" ORDER BY id DESC LIMIT ?", limit)
 }
 
 // PendingRuns returns runs whose source is pending: startup recovery and the
 // source_timeout sweep (§5.3).
 func (db *DB) PendingRuns(ctx context.Context) ([]Run, error) {
-	return nil, errNotImplemented
+	return many(ctx, db.read.QueryContext, scanRun,
+		selectRun+" WHERE source_state = 'pending' AND state = 'active' ORDER BY id")
 }
 
 // QueuedLegs returns queued legs of active runs, FIFO by (run.id, leg.id)
 // (§4.3).
 func (db *DB) QueuedLegs(ctx context.Context) ([]LegDetail, error) {
-	return nil, errNotImplemented
+	return many(ctx, db.read.QueryContext, scanLegDetail,
+		selectLegDetail+" WHERE l.state = 'queued' AND r.state = 'active' ORDER BY r.id, l.id")
 }
 
 // LiveAttemptCounts returns the number of live attempts per provider, canceled
 // ones still running at the vendor included (§4.3).
 func (db *DB) LiveAttemptCounts(ctx context.Context) (map[string]int, error) {
-	return nil, errNotImplemented
+	type count struct {
+		provider string
+		n        int
+	}
+	rows, err := many(ctx, db.read.QueryContext, func(scan func(...any) error) (count, error) {
+		var c count
+		return c, scan(&c.provider, &c.n)
+	}, `SELECT provider_id, COUNT(*) FROM attempts WHERE state IN `+liveStates+` GROUP BY provider_id`)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]int, len(rows))
+	for _, c := range rows {
+		out[c.provider] = c.n
+	}
+	return out, nil
 }
 
 // LiveAttempts returns live attempts of one provider, or of all when
@@ -599,49 +970,89 @@ func (db *DB) LiveAttemptCounts(ctx context.Context) (map[string]int, error) {
 // the sync reply (§5.2): unacknowledged ones are assignments, ones with
 // cancel_requested_at are cancels, and reported IDs missing here are unknown.
 func (db *DB) LiveAttempts(ctx context.Context, providerID string) ([]AttemptDetail, error) {
-	return nil, errNotImplemented
+	return many(ctx, db.read.QueryContext, scanAttemptDetail,
+		selectAttempt+" WHERE a.state IN "+liveStates+" AND (? = '' OR a.provider_id = ?) ORDER BY a.id",
+		providerID, providerID)
 }
 
 // GetAttempt returns one attempt with its leg and run, or ErrNotFound.
 func (db *DB) GetAttempt(ctx context.Context, attemptID string) (AttemptDetail, error) {
-	return AttemptDetail{}, errNotImplemented
+	return one(ctx, db.read.QueryContext, scanAttemptDetail, selectAttempt+" WHERE a.id = ?", attemptID)
 }
 
 // LookupCache returns the live cache entry for the key (expires_at > now).
 func (db *DB) LookupCache(ctx context.Context, project, job, inputHash string, now time.Time) (CacheEntry, bool, error) {
-	return CacheEntry{}, false, errNotImplemented
+	c, err := one(ctx, db.read.QueryContext, scanCache, "SELECT "+cacheCols+` FROM cache_entries
+		WHERE project = ? AND job = ? AND input_hash = ? AND expires_at > ?`, project, job, inputHash, now.Unix())
+	if errors.Is(err, ErrNotFound) {
+		return CacheEntry{}, false, nil
+	}
+	if err != nil {
+		return CacheEntry{}, false, err
+	}
+	return c, true, nil
 }
 
 // LastPassedDuration returns the wall duration of the last passed attempt of
 // (project, job, provider), the basis of est (§4.4).
 func (db *DB) LastPassedDuration(ctx context.Context, project, job, providerID string) (time.Duration, bool, error) {
-	return 0, false, errNotImplemented
+	var started, finished int64
+	err := db.read.QueryRowContext(ctx, `SELECT a.started_at, a.finished_at
+		FROM attempts a JOIN legs l ON l.id = a.leg_id JOIN runs r ON r.id = l.run_id
+		WHERE r.project = ? AND l.job = ? AND a.provider_id = ? AND a.state = 'passed'
+		AND a.started_at IS NOT NULL AND a.finished_at IS NOT NULL
+		ORDER BY a.finished_at DESC, a.id DESC LIMIT 1`, project, job, providerID).Scan(&started, &finished)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("store: %w", err)
+	}
+	return time.Duration(finished-started) * time.Second, true, nil
 }
 
 // QuotaRow returns one ledger period. A missing row reads as zero usage with
 // ProviderID and PeriodStart set (rollover is lazy and happens on write).
 func (db *DB) QuotaRow(ctx context.Context, providerID string, periodStart time.Time) (ProviderQuota, error) {
-	return ProviderQuota{}, errNotImplemented
+	q, err := one(ctx, db.read.QueryContext, scanQuota, "SELECT "+quotaCols+
+		" FROM provider_quotas WHERE provider_id = ? AND period_start = ?", providerID, periodStart.Unix())
+	if errors.Is(err, ErrNotFound) {
+		return ProviderQuota{ProviderID: providerID, PeriodStart: periodStart}, nil
+	}
+	return q, err
 }
 
 // ProviderHealthRows returns every provider_health row.
 func (db *DB) ProviderHealthRows(ctx context.Context) ([]ProviderHealth, error) {
-	return nil, errNotImplemented
+	return many(ctx, db.read.QueryContext, scanHealth, "SELECT "+healthCols+" FROM provider_health ORDER BY provider_id")
 }
 
 // Workers returns every workers row.
 func (db *DB) Workers(ctx context.Context) ([]Worker, error) {
-	return nil, errNotImplemented
+	return many(ctx, db.read.QueryContext, scanWorker, selectWorker+" ORDER BY provider_id")
 }
 
 // GetWorker returns one workers row, or ErrNotFound.
 func (db *DB) GetWorker(ctx context.Context, providerID string) (Worker, error) {
-	return Worker{}, errNotImplemented
+	return one(ctx, db.read.QueryContext, scanWorker, selectWorker+" WHERE provider_id = ?", providerID)
 }
 
 // ReferencedAttempts returns the IDs of attempts a leg (attempt_id or
 // result_attempt_id) or a cache entry points to: the janitor removes the
 // files of every other attempt (§5.6).
 func (db *DB) ReferencedAttempts(ctx context.Context) (map[string]bool, error) {
-	return nil, errNotImplemented
+	ids, err := many(ctx, db.read.QueryContext, func(scan func(...any) error) (string, error) {
+		var id string
+		return id, scan(&id)
+	}, `SELECT attempt_id FROM legs WHERE attempt_id IS NOT NULL
+		UNION SELECT result_attempt_id FROM legs WHERE result_attempt_id IS NOT NULL
+		UNION SELECT attempt_id FROM cache_entries`)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, nil
 }
