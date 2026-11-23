@@ -173,7 +173,7 @@ func (h *Hub) Start() error {
 		}
 		h.startAttempt(d, false)
 	}
-	for _, loop := range []func(context.Context){h.probeLoop, h.schedule, h.sourceSweep, h.janitor} {
+	for _, loop := range []func(context.Context){h.probeLoop, h.schedule, h.sourceSweep, h.janitor, h.statusLoop} {
 		h.wg.Add(1)
 		go func() { defer h.wg.Done(); loop(ctx) }()
 	}
