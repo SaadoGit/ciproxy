@@ -1,9 +1,17 @@
 package gitx
 
-import "golang.org/x/sys/unix"
+import (
+	"strings"
 
-// processAlive: the process exists and is not a zombie (SZOMB = 5).
-func processAlive(pid int) bool {
+	"golang.org/x/sys/unix"
+)
+
+// helperAlive: pid is a live (not zombie, SZOMB = 5) stall helper. The name
+// check keeps a reused pid from passing for the helper.
+func helperAlive(pid int) bool {
 	ps, err := unix.SysctlKinfoProcSlice("kern.proc.pid", pid)
-	return err == nil && len(ps) == 1 && ps[0].Proc.P_stat != 5
+	if err != nil || len(ps) != 1 || ps[0].Proc.P_stat == 5 {
+		return false
+	}
+	return strings.HasPrefix(unix.ByteSliceToString(ps[0].Proc.P_comm[:]), helperComm)
 }

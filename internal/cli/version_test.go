@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -30,6 +31,9 @@ func TestVersion_LdflagsStampsTheBinary(t *testing.T) {
 		t.Skip("no go toolchain on PATH")
 	}
 	bin := filepath.Join(t.TempDir(), "ciproxy")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
 	build := exec.Command(goBin, "build", "-trimpath", "-buildvcs=false",
 		"-ldflags", "-X github.com/ciproxy/ciproxy/internal/cli.Version=v9.8.7-test", "-o", bin, "./cmd/ciproxy")
 	build.Dir = filepath.Join("..", "..")
