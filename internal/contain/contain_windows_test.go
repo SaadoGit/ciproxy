@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -20,9 +21,26 @@ func alive(pid int) bool {
 	return err == nil && ev == uint32(windows.WAIT_TIMEOUT)
 }
 
+// delayContainment makes the window between creation and Job Object
+// assignment 500ms long: a process resumed before assignment would spawn its
+// grandchild outside the job, and the test would see it survive.
+func delayContainment(t *testing.T) {
+	real := assignProcess
+	assignProcess = func(job, proc windows.Handle) error {
+		time.Sleep(500 * time.Millisecond)
+		return real(job, proc)
+	}
+	t.Cleanup(func() { assignProcess = real })
+}
+
 func TestContain_AssignFailureFailsClosed(t *testing.T) {
 	old := assignProcess
-	assignProcess = func(windows.Handle, windows.Handle) error { return errors.New("forced assignment failure") }
+	// The delay gives a process wrongly resumed before assignment the time
+	// to write its marker.
+	assignProcess = func(windows.Handle, windows.Handle) error {
+		time.Sleep(500 * time.Millisecond)
+		return errors.New("forced assignment failure")
+	}
 	t.Cleanup(func() { assignProcess = old })
 
 	marker := filepath.Join(t.TempDir(), "marker")

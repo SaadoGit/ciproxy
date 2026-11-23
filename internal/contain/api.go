@@ -20,6 +20,13 @@
 //   - When Wait returns, nothing of the tree is running. Wait kills any
 //     process the leader left behind, so a background process of one step can
 //     never leak into the next job.
+//
+// Declared limits: a Unix process that calls setsid leaves the group (§6.1;
+// container mode is the answer). In container mode, a create that dockerd
+// finishes after the client was killed and later than the settle pause of
+// the removal loop can leave a created container behind; the next worker
+// start's Sweep removes it by the worker label, and nothing does when
+// Cmd.Worker is empty.
 package contain
 
 import (
@@ -58,8 +65,12 @@ type Entry struct {
 	PGID int `json:"pgid"`
 	// LeaderStart identifies the leader beyond its pid so that a reused pid
 	// is recognised. It is opaque and compared only for equality with a fresh
-	// reading of the same pid: clock ticks since boot on Linux, process start
-	// time in microseconds on macOS, creation FILETIME on Windows. 0 = unknown.
+	// reading of the same pid, and it is boot-scoped, so that an entry that
+	// survived a reboot is never taken for ours: clock ticks since boot with
+	// a hash of the boot ID in the high bits on Linux, process start time in
+	// microseconds since the epoch on macOS (an entry earlier than
+	// kern.boottime is from another boot), creation FILETIME on Windows.
+	// 0 = unknown.
 	LeaderStart int64 `json:"leader_start"`
 	// Label is the container's `ciproxy.attempt=<lease>` selector, empty for a
 	// native job.
@@ -154,6 +165,7 @@ type Proc struct {
 
 	mu         sync.Mutex
 	gone       bool      // the leader is reaped and the tree is empty: never signal again
+	fenced     bool      // Fence was called: no later Kill grants a grace
 	graceUntil time.Time // Kill's grace: Wait does not SIGKILL the leftovers before it
 
 	waitOnce sync.Once
@@ -267,12 +279,16 @@ func Start(c Cmd) (*Proc, error) {
 func (p *Proc) Wait() (Exit, error) {
 	p.waitOnce.Do(func() {
 		<-p.exited
-		for !p.checkGone() { // kill the leftovers until the tree is empty
+		for { // kill the leftovers until the tree is empty
 			p.mu.Lock()
-			if !p.gone && !time.Now().Before(p.graceUntil) {
+			done := p.refreshGone()
+			if !done && !time.Now().Before(p.graceUntil) {
 				p.sys.signal(true)
 			}
 			p.mu.Unlock()
+			if done {
+				break
+			}
 			time.Sleep(pollEvery)
 		}
 		if p.copied != nil {
@@ -314,7 +330,9 @@ func (p *Proc) Kill() error {
 		return p.stopContainer()
 	}
 	p.mu.Lock()
-	p.graceUntil = time.Now().Add(killGrace)
+	if !p.fenced {
+		p.graceUntil = time.Now().Add(killGrace)
+	}
 	p.mu.Unlock()
 	p.signal(false)
 	if p.waitGone(killGrace) {
@@ -334,7 +352,7 @@ func (p *Proc) Fence() error {
 		return p.stopContainer()
 	}
 	p.mu.Lock()
-	p.graceUntil = time.Time{} // a fence ends any grace a Kill granted
+	p.fenced, p.graceUntil = true, time.Time{} // a fence ends any grace, now and later
 	p.mu.Unlock()
 	p.signal(true)
 	return nil
@@ -350,27 +368,33 @@ func (p *Proc) stopContainer() error {
 }
 
 // signal sends the polite (force=false) or forced kill to the whole tree,
-// unless the tree is already known gone (its number may be reused then).
+// unless the tree is gone: once the leader is reaped and the group empty,
+// its number may belong to someone else.
 func (p *Proc) signal(force bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.gone {
+	if !p.refreshGone() {
 		p.sys.signal(force)
 	}
 }
 
 // checkGone reports whether the leader is reaped and nothing of the tree is
-// alive, and latches that fact.
+// alive.
 func (p *Proc) checkGone() bool {
-	select {
-	case <-p.exited:
-	default:
-		return false
-	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.gone && !p.sys.alive() {
-		p.gone = true
+	return p.refreshGone()
+}
+
+// refreshGone latches gone once the leader is reaped and nothing of the tree
+// is alive. The caller holds mu.
+func (p *Proc) refreshGone() bool {
+	if !p.gone {
+		select {
+		case <-p.exited:
+			p.gone = !p.sys.alive()
+		default:
+		}
 	}
 	return p.gone
 }
@@ -399,12 +423,17 @@ func (p *Proc) waitGone(limit time.Duration) bool {
 // before the first sync (§5.2 "Worker restart"). It
 //
 //   - removes every container labeled ciproxy.worker=<workerID>, whether or
-//     not the journal knows it (a missing docker binary means none);
-//   - kills each journaled Unix process group only if no process currently
-//     has pid == PGID (a group with no leader: the kernel does not reuse a
+//     not the journal knows it, and every container carrying a journaled
+//     Label (a missing docker binary means none). Sweep runs docker with the
+//     worker's own environment, so the worker must give it the same daemon
+//     connection (DOCKER_HOST, DOCKER_CONTEXT) it gives its jobs;
+//   - kills each journaled Unix process group only if its LeaderStart is from
+//     the current boot and either no process currently has pid == PGID (a
+//     group with no leader: within one boot the kernel does not reuse a
 //     group's number while the group exists, so it is ours), or the process
-//     that has it started at LeaderStart. Any other pid owner is an unrelated
-//     process and is left alone;
+//     that has it started at LeaderStart. Any other pid owner, an entry of
+//     another boot or of unknown start, PGID 0 or 1, and the worker's own
+//     group are left alone;
 //   - does nothing for a native Windows entry: the Job Object died with the
 //     worker's handle.
 //
@@ -412,11 +441,9 @@ func (p *Proc) waitGone(limit time.Duration) bool {
 func Sweep(entries []Entry, workerID string) error {
 	var errs []error
 	for _, e := range entries {
-		if e.PGID > 0 {
-			errs = append(errs, sweepNative(e))
-		}
+		errs = append(errs, sweepNative(e))
 	}
-	errs = append(errs, sweepContainers(workerID))
+	errs = append(errs, sweepContainers(entries, workerID))
 	return errors.Join(errs...)
 }
 

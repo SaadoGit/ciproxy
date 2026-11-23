@@ -1,6 +1,7 @@
 package contain
 
 import (
+	"fmt"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -37,4 +38,14 @@ func groupAlive(pgid int) bool {
 		}
 	}
 	return false
+}
+
+// thisBoot reports whether a start time (µs since the epoch) is from the
+// current boot: no process of this boot started before kern.boottime.
+func thisBoot(start int64) (bool, error) {
+	tv, err := unix.SysctlTimeval("kern.boottime")
+	if err != nil {
+		return false, fmt.Errorf("contain: kern.boottime: %w", err)
+	}
+	return start >= tv.Sec*1_000_000+int64(tv.Usec), nil
 }

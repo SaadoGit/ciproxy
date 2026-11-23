@@ -68,8 +68,12 @@ func hasEnv(env []string, name string) bool {
 }
 
 // removeAll is `docker rm -f` by label, repeated until a listing comes back
-// empty twice, dockerSettle apart: a create the killed client had in flight
-// lands inside that pause or not at all.
+// empty twice, dockerSettle apart, so a create the killed client had in
+// flight is caught if dockerd finishes it within that pause. Declared limit:
+// dockerd may finish a create later than that (it does not abandon a request
+// whose client died). Such a container is created, never started; the next
+// worker start's Sweep removes it by the worker label, and nothing does when
+// Cmd.Worker is empty.
 func (d *dockerCtl) removeAll() error {
 	return removeLabeled(d.bin, d.env, d.label)
 }
@@ -100,17 +104,34 @@ func removeLabeled(bin string, env []string, label string) error {
 	return nil
 }
 
-// sweepContainers removes every container of workerID. No docker binary
-// means no container.
-func sweepContainers(workerID string) error {
-	if workerID == "" {
+// sweepContainers removes every container of workerID and every container
+// carrying a journaled attempt label. It runs docker with the worker's own
+// environment: the worker must point it at the daemon its jobs use. No docker
+// binary means no container.
+func sweepContainers(entries []Entry, workerID string) error {
+	var labels []string
+	if workerID != "" {
+		labels = append(labels, LabelWorker+"="+workerID)
+	}
+	for _, e := range entries {
+		// Only a well-formed attempt selector: a corrupt one must not widen
+		// the filter.
+		if v, ok := strings.CutPrefix(e.Label, LabelAttempt+"="); ok && v != "" {
+			labels = append(labels, e.Label)
+		}
+	}
+	if len(labels) == 0 {
 		return nil
 	}
 	bin, err := exec.LookPath("docker")
 	if err != nil {
 		return nil
 	}
-	return removeLabeled(bin, nil, LabelWorker+"="+workerID)
+	var errs []error
+	for _, l := range labels {
+		errs = append(errs, removeLabeled(bin, nil, l))
+	}
+	return errors.Join(errs...)
 }
 
 // dockerOut runs one docker CLI call; env nil means the worker's own.
