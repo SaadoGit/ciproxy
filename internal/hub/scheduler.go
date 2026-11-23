@@ -1,0 +1,413 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/ciproxy/ciproxy/internal/config"
+	"github.com/ciproxy/ciproxy/internal/manifest"
+	"github.com/ciproxy/ciproxy/internal/provider"
+	"github.com/ciproxy/ciproxy/internal/quota"
+	"github.com/ciproxy/ciproxy/internal/router"
+	"github.com/ciproxy/ciproxy/internal/store"
+	"github.com/ciproxy/ciproxy/internal/wire"
+)
+
+// The scheduler is one goroutine (I2, W5). It reads SQLite, ranks and claims;
+// it never calls a provider, git or the network. It wakes on h.wake, signalled
+// after every commit that can change a decision, and on a timer at the
+// earliest of: a spill deadline, a queue timeout, a lease expiry and a
+// cooldown end (§4.1).
+
+// leaseArm is a lease expiry timer: the column value it was armed with and
+// the deadline on the hub's monotonic clock, so a wall-clock step cannot
+// expire a lease early (§5.2 Lease). The column re-seeds it after a restart.
+type leaseArm struct {
+	value, at time.Time
+}
+
+func (h *Hub) schedule(ctx context.Context) {
+	arms := map[string]leaseArm{}
+	for {
+		next := h.pass(ctx, arms)
+		var timer <-chan time.Time
+		if !next.IsZero() {
+			timer = h.clock.After(next.Sub(h.clock.Now()))
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-h.wake:
+		case <-timer:
+		}
+	}
+}
+
+// pass makes every decision that is due and returns the next deadline (zero:
+// none; only events can change anything).
+func (h *Hub) pass(ctx context.Context, arms map[string]leaseArm) time.Time {
+	now := h.clock.Now()
+	var next time.Time
+	soon := func(t time.Time) {
+		if !t.IsZero() && (next.IsZero() || t.Before(next)) {
+			next = t
+		}
+	}
+	failed := func(what string, err error) time.Time {
+		if ctx.Err() == nil {
+			h.logf("hub: scheduler: %s: %v", what, err)
+		}
+		return now.Add(time.Second)
+	}
+
+	live, err := h.db.LiveAttempts(ctx, "")
+	if err != nil {
+		return failed("live attempts", err)
+	}
+	seen := map[string]bool{}
+	for _, d := range live {
+		a := d.Attempt
+		if a.LeaseExpiresAt.IsZero() {
+			continue
+		}
+		seen[a.ID] = true
+		arm, ok := arms[a.ID]
+		if !ok || !arm.value.Equal(a.LeaseExpiresAt) {
+			arm = leaseArm{value: a.LeaseExpiresAt, at: now.Add(a.LeaseExpiresAt.Sub(now))}
+			arms[a.ID] = arm
+		}
+		if now.Before(arm.at) {
+			soon(arm.at)
+			continue
+		}
+		h.commit("expire lease "+a.ID, h.db.ExpireLease(ctx, a.ID, arm.value, now))
+	}
+	for id := range arms {
+		if !seen[id] {
+			delete(arms, id)
+		}
+	}
+
+	legs, err := h.db.QueuedLegs(ctx)
+	if err != nil {
+		return failed("queued legs", err)
+	}
+	v, err := h.loadView(ctx, now)
+	if err != nil {
+		return failed("provider view", err)
+	}
+	qt := h.cfg.Routing.QueueTimeout.Std()
+	for _, ld := range legs {
+		l := ld.Leg
+		if expiry := l.RunnableAt.Add(qt); now.Before(expiry) {
+			soon(expiry)
+		} else {
+			h.commit("queue timeout "+l.ID, h.db.ExpireQueuedLeg(ctx, l.ID, l.RunnableAt, now))
+			continue
+		}
+		dec := h.rank(ctx, v, ld, now)
+		switch dec.Action {
+		case router.Claim:
+			h.claim(ctx, v, ld, dec, now)
+		case router.Wait:
+			soon(dec.WakeAt)
+		case router.EnsureSource:
+			// Seam for M3 (§5.4, U3.1): ask a source task to publish this run
+			// for dec.ProviderID, then wait. In M1 sourceFor never reports
+			// Satisfiable, so this branch is not reached.
+		}
+	}
+	for _, p := range v.ps {
+		if p.health.CooldownUntil.After(now) {
+			soon(p.health.CooldownUntil)
+		}
+	}
+	return next
+}
+
+// commit logs a transition's unexpected error, and notifies on success. A
+// stale guard means another event decided first: nothing to do (§4.1).
+func (h *Hub) commit(what string, err error) bool {
+	switch {
+	case err == nil:
+		h.notify()
+		return true
+	case !errors.Is(err, store.ErrStale) && h.ctx.Err() == nil:
+		h.logf("hub: %s: %v", what, err)
+	}
+	return false
+}
+
+// pview is one provider as one scheduler pass sees it.
+type pview struct {
+	id     string
+	info   provider.Info
+	cfg    *config.Provider // nil: not in config (unmetered, default concurrency)
+	health store.ProviderHealth
+	status provider.Status
+	worker *store.Worker // worker-backed providers only; nil until the first sync
+	live   int
+	q      *store.ProviderQuota // metered providers: the current period's row
+	period store.QuotaPeriod
+}
+
+type view struct {
+	ps   []*pview
+	byID map[string]*pview
+	est  map[[3]string]estBasis // (project, job, provider) → last passed duration
+}
+
+type estBasis struct {
+	last time.Duration
+	ok   bool
+}
+
+func (h *Hub) loadView(ctx context.Context, now time.Time) (*view, error) {
+	health, err := h.db.ProviderHealthRows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	workers, err := h.db.Workers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	counts, err := h.db.LiveAttemptCounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	v := &view{byID: map[string]*pview{}, est: map[[3]string]estBasis{}}
+	for _, id := range h.order {
+		p := &pview{id: id, info: h.providers[id].Info(), cfg: h.pcfg[id], live: counts[id],
+			health: store.ProviderHealth{ProviderID: id, Healthy: true}}
+		for _, r := range health {
+			if r.ProviderID == id {
+				p.health = r
+				_ = json.Unmarshal(r.StatusJSON, &p.status) // a bad blob reads as no platforms
+			}
+		}
+		for i := range workers {
+			if workers[i].ProviderID == id {
+				p.worker = &workers[i]
+			}
+		}
+		if p.cfg != nil && p.cfg.Quota != nil {
+			p.period = h.quotaPeriod(p.cfg, now)
+			q, err := h.db.QuotaRow(ctx, id, p.period.Start)
+			if err != nil {
+				return nil, err
+			}
+			p.q = &q
+		}
+		v.ps = append(v.ps, p)
+		v.byID[id] = p
+	}
+	return v, nil
+}
+
+func (h *Hub) quotaPeriod(c *config.Provider, now time.Time) store.QuotaPeriod {
+	start, end := quota.Period(now, c.Quota.ResetDay)
+	return store.QuotaPeriod{Start: start, End: end, LimitMin: float64(c.Quota.MonthlyMinutes)}
+}
+
+// capacity is workers.slots for a worker-backed provider, else max_concurrent.
+func (p *pview) capacity() int {
+	if isWorkerInfo(p.info) {
+		if p.worker == nil {
+			return 0
+		}
+		return p.worker.Caps.Slots
+	}
+	if p.cfg != nil && p.cfg.MaxConcurrent > 0 {
+		return p.cfg.MaxConcurrent
+	}
+	return 2 // §2.2 default
+}
+
+func isWorkerInfo(i provider.Info) bool { return i.Ref == provider.RefNone }
+
+func (p *pview) weight(pl router.Platform) float64 {
+	if p.q == nil {
+		return 0 // unmetered
+	}
+	return weightOf(p.cfg, pl.OS, pl.Arch)
+}
+
+// weightOf is the quota weight of a metered provider's platform (§4.4).
+func weightOf(c *config.Provider, os, arch string) float64 {
+	w := map[string]float64{}
+	for k, n := range c.Quota.Weights {
+		w[k] = float64(n)
+	}
+	return quota.Weight(w, os, arch)
+}
+
+// estMin is the reservation of a claim on p (§4.4): last passed duration of
+// (project, job, provider), else min(timeout, 10m), times the weight.
+func (h *Hub) estMin(ctx context.Context, v *view, p *pview, ld store.LegDetail, pl router.Platform) float64 {
+	if p.q == nil {
+		return 0
+	}
+	key := [3]string{ld.Run.Project, ld.Leg.Job, p.id}
+	b, ok := v.est[key]
+	if !ok {
+		var err error
+		if b.last, b.ok, err = h.db.LastPassedDuration(ctx, ld.Run.Project, ld.Leg.Job, p.id); err != nil {
+			b = estBasis{}
+		}
+		v.est[key] = b
+	}
+	return quota.Est(b.last, b.ok, jobTimeout(ld.Leg.JobSpec), p.weight(pl))
+}
+
+func jobTimeout(j manifest.Job) time.Duration {
+	if j.Timeout > 0 {
+		return time.Duration(j.Timeout)
+	}
+	return manifest.BuiltinTimeout
+}
+
+// rank builds the router's view of the leg and its candidates and ranks them.
+func (h *Hub) rank(ctx context.Context, v *view, ld store.LegDetail, now time.Time) router.Decision {
+	j := ld.Leg.JobSpec
+	leg := router.Leg{
+		Project: ld.Run.Project, Job: ld.Leg.Job, Platforms: platforms(j.Requires),
+		Docker: j.Requires.Docker || j.Container != nil, Tags: j.Requires.Tags,
+		MinTrust: h.requiredTrust(ld.Run.Project, j), RunnableAt: ld.Leg.RunnableAt,
+		ExcludedProvider: ld.Leg.ExcludedProvider, PinnedProvider: ld.Run.Flags.Provider,
+	}
+	var cands []router.Candidate
+	for _, p := range v.ps {
+		if c, ok := h.candidate(ctx, v, p, ld); ok {
+			cands = append(cands, c)
+		}
+	}
+	spill := h.cfg.Routing.SpillAfter.Std()
+	dec := router.Rank(leg, cands, spill, now)
+	// §4.2: the retry may go back to the first provider when it is the only
+	// eligible one and the failure was transient.
+	if len(dec.Order) == 0 && leg.ExcludedProvider != "" && ld.Leg.ResultAttemptID != "" {
+		if prev, err := h.db.GetAttempt(ctx, ld.Leg.ResultAttemptID); err == nil &&
+			prev.Attempt.ErrClass == wire.ErrClassTransient {
+			leg.ExcludedProvider = ""
+			dec = router.Rank(leg, cands, spill, now)
+		}
+	}
+	return dec
+}
+
+// platforms is requires os × arch in list order; an empty list matches any.
+func platforms(r manifest.Requires) []router.Platform {
+	oses, arches := []string(r.OS), []string(r.Arch)
+	if len(oses) == 0 {
+		oses = []string{""}
+	}
+	if len(arches) == 0 {
+		arches = []string{""}
+	}
+	var out []router.Platform
+	for _, o := range oses {
+		for _, a := range arches {
+			out = append(out, router.Platform{OS: o, Arch: a})
+		}
+	}
+	if len(out) == 1 && out[0] == (router.Platform{}) {
+		return nil
+	}
+	return out
+}
+
+// requiredTrust is max(project, job, each secret's min_trust) (§4.3). A secret
+// the hub config does not define cannot be sent anywhere: it requires local.
+func (h *Hub) requiredTrust(project string, j manifest.Job) int {
+	pt := config.TrustRank(manifest.TrustHostedCI)
+	if p, ok := h.cfg.Projects[project]; ok && p.MinTrust != "" {
+		pt = config.TrustRank(p.MinTrust)
+	}
+	jt := config.TrustRank(j.Requires.MinTrust)
+	var st []int
+	for _, name := range j.Secrets {
+		s, ok := h.cfg.Secrets[name]
+		if !ok || s.MinTrust == "" {
+			st = append(st, config.TrustRank(manifest.TrustLocal))
+			continue
+		}
+		st = append(st, config.TrustRank(s.MinTrust))
+	}
+	return router.RequiredTrust(pt, max(jt, 1), st)
+}
+
+func (h *Hub) candidate(ctx context.Context, v *view, p *pview, ld store.LegDetail) (router.Candidate, bool) {
+	c := router.Candidate{
+		ID: p.id, Trust: int(p.info.Trust), Priority: p.info.Priority,
+		Healthy: p.health.Healthy, CooldownUntil: p.health.CooldownUntil,
+		Metered: p.q != nil, Source: sourceFor(p.info, ld.Run),
+	}
+	var offers []router.Platform
+	if isWorkerInfo(p.info) {
+		if p.worker == nil {
+			return c, false // a worker becomes a candidate at its first sync (§4.3)
+		}
+		w := p.worker
+		c.IsWorker, c.LastSeen = true, w.LastSeenAt
+		c.Docker, c.Tags = w.Caps.Docker, w.Caps.Tags
+		c.FreeNow = w.Load.Accepting && p.live < w.Caps.Slots
+		offers = []router.Platform{{OS: w.Caps.OS, Arch: w.Caps.Arch}}
+	} else {
+		c.Docker, c.Tags = p.status.Docker, p.status.Tags
+		c.Mapped, c.Jobs = p.status.Jobs != nil, p.status.Jobs
+		c.FreeNow = p.live < p.capacity()
+		for _, pl := range p.status.Platforms {
+			offers = append(offers, router.Platform{OS: pl.OS, Arch: pl.Arch})
+		}
+	}
+	for _, pl := range offers {
+		o := router.PlatformOffer{Platform: pl, Weight: p.weight(pl), Admitted: true}
+		if q := p.q; q != nil && p.cfg.Quota.HardStop {
+			o.Admitted = quota.Admit(q.UsedMin, q.ReservedMin, h.estMin(ctx, v, p, ld, pl), p.period.LimitMin)
+		}
+		c.Platforms = append(c.Platforms, o)
+	}
+	if q := p.q; q != nil {
+		c.OverThreshold = quota.OverThreshold(q.UsedMin, q.ReservedMin, p.period.LimitMin, h.cfg.Routing.SpillThreshold)
+	}
+	return c, true
+}
+
+// sourceFor is the Source filter of §4.3. A bundle provider (RefNone) is
+// always satisfied: legs exist only once the hub pinned the commit (I4).
+// Seam for M3 (§5.4, U3.1): RefReachable, RefTip and RefOwnedTip are decided
+// from run.RemoteJSON (reachable, tip, owned, push_block). M1 has no remote
+// refs and no hosted adapter, so they count as satisfied here.
+func sourceFor(info provider.Info, run store.Run) router.Source {
+	_ = run
+	return router.Satisfied
+}
+
+// claim commits the decision and starts the attempt goroutine after the
+// commit (§3.1). Capacity and quota are re-checked inside ClaimLeg.
+func (h *Hub) claim(ctx context.Context, v *view, ld store.LegDetail, dec router.Decision, now time.Time) {
+	p := v.byID[dec.ProviderID]
+	in := store.Claim{
+		LegID: ld.Leg.ID, AttemptID: h.newID(), ProviderID: p.id,
+		Platform: dec.Platform.OS + "/" + dec.Platform.Arch, Capacity: p.capacity(), Now: now,
+	}
+	if p.q != nil {
+		in.EstMin = h.estMin(ctx, v, p, ld, dec.Platform)
+		period := p.period
+		in.Quota, in.HardStop = &period, p.cfg.Quota.HardStop
+	}
+	if isWorkerInfo(p.info) {
+		in.LeaseExpiresAt = now.Add(wire.LeaseExpiry) // claim time + 60s (§5.2 Lease)
+	}
+	a, err := h.db.ClaimLeg(ctx, in)
+	if !h.commit("claim "+ld.Leg.ID, err) {
+		return
+	}
+	p.live++
+	if p.q != nil {
+		p.q.ReservedMin += in.EstMin
+	}
+	h.startAttempt(store.AttemptDetail{Attempt: a, Leg: ld.Leg, Run: ld.Run}, true)
+}

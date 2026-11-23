@@ -1,0 +1,404 @@
+// Package hub is the control plane (DESIGN §1, §3.1, §4, §5): one scheduler
+// goroutine that ranks and claims (I2), one goroutine per live attempt that is
+// the only caller of provider adapters (§3.1), source intake that pins and
+// reads a commit before any leg exists (I4), the client HTTP API, startup
+// recovery and the janitor. Every state change goes through internal/store.
+package hub
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ciproxy/ciproxy/internal/config"
+	"github.com/ciproxy/ciproxy/internal/fsstore"
+	"github.com/ciproxy/ciproxy/internal/provider"
+	"github.com/ciproxy/ciproxy/internal/quota"
+	"github.com/ciproxy/ciproxy/internal/scrub"
+	"github.com/ciproxy/ciproxy/internal/store"
+	"github.com/ciproxy/ciproxy/internal/wire"
+)
+
+// ProbeInterval is how often hosted providers are probed (§4.3).
+const ProbeInterval = 5 * time.Minute
+
+// Clock is the hub's time source: the system clock in production, a clock
+// advanced by hand in tests (the W6 exception).
+type Clock interface {
+	Now() time.Time
+	// After returns a channel that receives once d has elapsed.
+	After(d time.Duration) <-chan time.Time
+}
+
+type systemClock struct{}
+
+func (systemClock) Now() time.Time                         { return time.Now() }
+func (systemClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
+
+// SystemClock is the real clock.
+var SystemClock Clock = systemClock{}
+
+// Options configure a Hub. DB and Files are opened by the caller under Home,
+// so a worker handler built before the hub can share them.
+type Options struct {
+	Config *config.Config
+	Home   string // config home: repos/<project>.git, artifacts/<attempt>/, the bundle spool
+	DB     *store.DB
+	Files  *fsstore.Store // opened at Home
+	// ClientTokens are the resolved hub.clients tokens; each is an
+	// administrator (§6.1).
+	ClientTokens []string
+	// Redact lists further credential values scrubbed from hosted logs and
+	// from stored error text, with the client tokens (§6.2, §6.3).
+	Redact    []string
+	Providers []provider.Provider
+	// WorkerHandler serves POST /v1/worker/sync and /v1/leases/… and does its
+	// own worker-token auth; nil makes those routes 404.
+	WorkerHandler http.Handler
+	Clock         Clock                         // nil = SystemClock
+	Logf          func(format string, a ...any) // nil = discard; never given a credential
+}
+
+// Hub is the control plane. Build it with New, then Start it.
+type Hub struct {
+	opt       Options
+	cfg       *config.Config
+	db        *store.DB
+	files     *fsstore.Store
+	clock     Clock
+	logf      func(string, ...any)
+	red       *scrub.Redactor
+	providers map[string]provider.Provider
+	order     []string                    // provider IDs in Options order
+	pcfg      map[string]*config.Provider // config entry by ID; nil when absent
+
+	ids idGen
+
+	wake      chan struct{} // scheduler (§4.1)
+	probeWake chan struct{}
+	srcWake   chan struct{}
+
+	mu      sync.Mutex
+	changed chan struct{} // closed and replaced on every commit: run-version and log waiters (§5.1)
+
+	projMu    sync.Mutex
+	projLocks map[string]*sync.Mutex
+
+	attMu   sync.Mutex
+	running map[string]bool // attempts with a goroutine
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+// New checks the options and builds a Hub; nothing runs until Start.
+func New(opt Options) (*Hub, error) {
+	if opt.Config == nil || opt.DB == nil || opt.Files == nil || opt.Home == "" {
+		return nil, errors.New("hub: Config, Home, DB and Files are required")
+	}
+	if opt.Clock == nil {
+		opt.Clock = SystemClock
+	}
+	if opt.Logf == nil {
+		opt.Logf = func(string, ...any) {}
+	}
+	red, err := scrub.New(append(append([]string{}, opt.ClientTokens...), opt.Redact...)...)
+	if err != nil {
+		return nil, fmt.Errorf("hub: redactor: %w", err)
+	}
+	h := &Hub{
+		opt: opt, cfg: opt.Config, db: opt.DB, files: opt.Files, clock: opt.Clock, logf: opt.Logf, red: red,
+		providers: map[string]provider.Provider{}, pcfg: map[string]*config.Provider{},
+		wake: make(chan struct{}, 1), probeWake: make(chan struct{}, 1), srcWake: make(chan struct{}, 1),
+		changed: make(chan struct{}), projLocks: map[string]*sync.Mutex{}, running: map[string]bool{},
+	}
+	for i := range opt.Config.Providers {
+		h.pcfg[opt.Config.Providers[i].ID] = &opt.Config.Providers[i]
+	}
+	for _, p := range opt.Providers {
+		id := p.Info().ID
+		if h.providers[id] != nil {
+			return nil, fmt.Errorf("hub: provider %q given twice", id)
+		}
+		h.providers[id] = p
+		h.order = append(h.order, id)
+	}
+	h.ctx, h.cancel = context.WithCancel(context.Background())
+	return h, nil
+}
+
+// Start runs the startup sequence (§4.3, §5.2 Hub restart, §5.3 step 4):
+// seed provider status from config, probe hosted providers (asynchronously),
+// extend live leases, recover pending sources, rehydrate one goroutine per
+// live attempt, then start the scheduler, the source sweep and the janitor.
+// The caller serves the API after Start returns.
+func (h *Hub) Start() error {
+	ctx := h.ctx
+	now := h.clock.Now()
+	if runs, err := h.db.ListRuns(ctx, 1); err != nil {
+		return err
+	} else if len(runs) > 0 {
+		h.ids.seed(runs[0].ID)
+	}
+	for _, id := range h.order {
+		if c := h.pcfg[id]; c != nil && !isWorker(h.providers[id]) {
+			b, _ := json.Marshal(seedStatus(c))
+			if err := h.db.SeedProviderStatus(ctx, id, b); err != nil {
+				return err
+			}
+		}
+	}
+	if err := h.db.ExtendLiveLeases(ctx, now.Add(wire.LeaseExpiry)); err != nil {
+		return err
+	}
+	h.recoverSources(ctx)
+	live, err := h.db.LiveAttempts(ctx, "")
+	if err != nil {
+		return err
+	}
+	for _, d := range live {
+		h.startAttempt(d, false)
+	}
+	for _, loop := range []func(context.Context){h.probeLoop, h.schedule, h.sourceSweep, h.janitor} {
+		h.wg.Add(1)
+		go func() { defer h.wg.Done(); loop(ctx) }()
+	}
+	return nil
+}
+
+// Close stops every goroutine (an attempt in flight is resumed by the next
+// Start, never re-run) and waits for them. It does not close DB or Files.
+func (h *Hub) Close() error {
+	h.cancel()
+	h.wg.Wait()
+	return nil
+}
+
+// Changed tells the hub that a commit made elsewhere (the worker handler) may
+// change a scheduling decision, a run version or a log: it wakes the
+// scheduler and every long-poll waiter.
+func (h *Hub) Changed() { h.notify() }
+
+func (h *Hub) notify() {
+	h.mu.Lock()
+	close(h.changed)
+	h.changed = make(chan struct{})
+	h.mu.Unlock()
+	signal(h.wake)
+}
+
+// changes returns the channel closed by the next notify.
+func (h *Hub) changes() <-chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.changed
+}
+
+func signal(c chan struct{}) {
+	select {
+	case c <- struct{}{}:
+	default:
+	}
+}
+
+// sleep waits d on the hub clock; false means the hub is stopping.
+func (h *Hub) sleep(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-h.clock.After(d):
+		return true
+	}
+}
+
+// startAttempt starts the attempt's goroutine unless it already has one.
+// fresh: the scheduler just claimed it, so nothing was sent to the vendor yet.
+func (h *Hub) startAttempt(d store.AttemptDetail, fresh bool) {
+	id := d.Attempt.ID
+	h.attMu.Lock()
+	defer h.attMu.Unlock()
+	if h.running[id] {
+		return
+	}
+	h.running[id] = true
+	h.wg.Add(1)
+	go func() {
+		defer h.wg.Done()
+		defer func() { h.attMu.Lock(); delete(h.running, id); h.attMu.Unlock() }()
+		h.runAttempt(h.ctx, d, fresh)
+	}()
+}
+
+// scrubText redacts credentials from error text before it is stored or
+// logged (§6.2).
+func (h *Hub) scrubText(s string) string {
+	r := h.red.Fresh()
+	return string(r.Flush(r.Feed(nil, []byte(s))))
+}
+
+func (h *Hub) newID() string { return h.ids.next(h.clock.Now()) }
+
+// isWorker: a provider that receives its source as a bundle is worker-backed
+// (capacity from the workers row); the hub tells providers apart by Info only.
+func isWorker(p provider.Provider) bool { return isWorkerInfo(p.Info()) }
+
+// seedStatus is a hosted provider's Status built from config (§4.3): the
+// platforms named by runner and workflow maps, and the mapped jobs.
+func seedStatus(c *config.Provider) provider.Status {
+	var st provider.Status
+	seen := map[string]bool{}
+	add := func(key string) {
+		os, arch, ok := strings.Cut(key, "/")
+		if ok && !seen[key] {
+			seen[key] = true
+			st.Platforms = append(st.Platforms, provider.Platform{OS: os, Arch: arch})
+		}
+	}
+	for _, k := range sortedKeys(c.Runners) {
+		add(k)
+	}
+	for _, p := range sortedKeys(c.Projects) {
+		for _, k := range sortedKeys(c.Projects[p].Workflows) {
+			add(k)
+		}
+	}
+	if len(c.Workflows) > 0 {
+		st.Jobs = sortedKeys(c.Workflows)
+	}
+	return st
+}
+
+// probeLoop probes every hosted provider at once at start, then every
+// ProbeInterval and when a cooldown ends (§4.3). It runs off the scheduler.
+func (h *Hub) probeLoop(ctx context.Context) {
+	probeAll := func() time.Time {
+		var wg sync.WaitGroup
+		for _, id := range h.order {
+			if p := h.providers[id]; !isWorker(p) {
+				wg.Add(1)
+				go func() { defer wg.Done(); _ = h.probe(ctx, p) }()
+			}
+		}
+		wg.Wait()
+		return h.clock.Now()
+	}
+	last := probeAll()
+	for {
+		now := h.clock.Now()
+		next := last.Add(ProbeInterval)
+		if rows, err := h.db.ProviderHealthRows(ctx); err == nil {
+			for _, r := range rows {
+				if r.CooldownUntil.After(now) && r.CooldownUntil.Before(next) {
+					next = r.CooldownUntil
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-h.clock.After(next.Sub(now)):
+			last = probeAll()
+		case <-h.probeWake: // a new cooldown: recompute when the next one ends
+		}
+	}
+}
+
+// probe runs one Probe and records it; also the probe route.
+func (h *Hub) probe(ctx context.Context, p provider.Provider) error {
+	pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	st, err := p.Probe(pctx)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	id, now := p.Info().ID, h.clock.Now()
+	if err == nil {
+		b, _ := json.Marshal(st)
+		err = h.db.RecordProbe(ctx, id, b, now)
+	} else {
+		h.recordFailure(ctx, id, err, true)
+	}
+	h.notify()
+	return err
+}
+
+// recordFailure feeds the provider's cooldown (§4.4) with a scrubbed message.
+func (h *Hub) recordFailure(ctx context.Context, providerID string, err error, probe bool) {
+	class, after := provider.ClassTransient, time.Duration(0)
+	var pe *provider.Error
+	if errors.As(err, &pe) {
+		class, after = pe.Class, pe.RetryAfter
+	}
+	now := h.clock.Now()
+	f := store.ProviderFailure{ProviderID: providerID, Class: wire.ErrClass(class), RetryAfter: after,
+		Msg: h.scrubText(err.Error()), Probe: probe, Now: now}
+	if class == provider.ClassQuota {
+		rd := 1
+		if c := h.pcfg[providerID]; c != nil && c.Quota != nil {
+			rd = c.Quota.ResetDay
+		}
+		_, f.QuotaPeriodEnd = quota.Period(now, rd)
+	}
+	if _, err := h.db.RecordProviderFailure(ctx, f); err != nil && ctx.Err() == nil {
+		h.logf("hub: provider %s: record failure: %v", providerID, err)
+	}
+	signal(h.probeWake)
+	h.notify()
+}
+
+// idGen makes IDs strictly increasing inside the process: wire.NewID orders
+// IDs of one millisecond randomly, and supersede and FIFO depend on ID order.
+type idGen struct {
+	mu   sync.Mutex
+	last string
+}
+
+const idAlphabet = "0123456789abcdefghjkmnpqrstvwxyz" // wire's Crockford base32
+
+func (g *idGen) seed(id string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if id > g.last {
+		g.last = id
+	}
+}
+
+func (g *idGen) next(now time.Time) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	id, err := wire.NewID(now, rand.Reader)
+	if err != nil || id <= g.last {
+		id = bump(g.last)
+	}
+	g.last = id
+	return id
+}
+
+// bump returns the next ID after id in string order.
+func bump(id string) string {
+	if id == "" {
+		id = strings.Repeat("0", wire.IDLen)
+	}
+	b := []byte(id)
+	for i := len(b) - 1; i >= 0; i-- {
+		if k := strings.IndexByte(idAlphabet, b[i]); k < len(idAlphabet)-1 {
+			b[i] = idAlphabet[k+1]
+			return string(b)
+		}
+		b[i] = idAlphabet[0]
+	}
+	return string(b)
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	return slices.Sorted(maps.Keys(m))
+}
