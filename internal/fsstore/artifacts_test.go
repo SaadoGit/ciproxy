@@ -363,3 +363,22 @@ func TestExtractZipDir_SameRules(t *testing.T) {
 		t.Fatalf("zip slip wrote outside the directory: %v", err)
 	}
 }
+
+func TestExtractZipStream_SpoolsCapsAndReports(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, _ := zw.Create("out/report.txt")
+	io.WriteString(w, "ok")
+	zw.Close()
+	dir := filepath.Join(t.TempDir(), "a")
+	files, err := ExtractZipStream(dir, bytes.NewReader(buf.Bytes()), 10, 1<<20)
+	if err != nil || len(files) != 1 || files[0].Path != "out/report.txt" || files[0].Size != 2 {
+		t.Fatalf("files = %+v, %v", files, err)
+	}
+	if _, err := ExtractZipStream(dir, bytes.NewReader(buf.Bytes()), 10, 10); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("over the cap: %v, want ErrTooLarge", err)
+	}
+	if _, err := ExtractZipStream(dir, strings.NewReader("not a zip"), 10, 1<<20); !errors.Is(err, ErrNotZip) {
+		t.Fatalf("not a zip: %v, want ErrNotZip", err)
+	}
+}

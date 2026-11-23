@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"strings"
@@ -127,4 +128,51 @@ func extractInto(root *os.Root, zr *zip.Reader, maxFiles int, maxBytes int64) (E
 		stats.Bytes += n
 	}
 	return stats, nil
+}
+
+// Errors of ExtractZipStream an adapter classifies (a read failure is
+// transient; a body that is not a zip is invalid).
+var (
+	ErrArtifactRead = errors.New("fsstore: reading the artifact failed")
+	ErrNotZip       = errors.New("fsstore: the artifact is not a zip archive")
+)
+
+// ExtractedFile is one regular file an extraction wrote, by slash path.
+type ExtractedFile struct {
+	Path string
+	Size int64
+}
+
+// ExtractZipStream is ExtractZipDir for a zip that arrives as a stream (an
+// adapter's download): archive/zip needs random access, so the body is
+// spooled to a temporary file first, at most maxBytes of it (more is
+// ErrTooLarge). It returns the files written.
+func ExtractZipStream(dir string, r io.Reader, maxFiles int, maxBytes int64) ([]ExtractedFile, error) {
+	tmp, err := os.CreateTemp("", "ciproxy-artifact-*.zip")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	n, err := io.Copy(tmp, io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrArtifactRead, err)
+	}
+	if n > maxBytes {
+		return nil, ErrTooLarge
+	}
+	zr, err := zip.NewReader(tmp, n)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrNotZip, err)
+	}
+	if _, err := ExtractZipDir(dir, zr, maxFiles, maxBytes); err != nil {
+		return nil, err
+	}
+	var out []ExtractedFile
+	for _, f := range zr.File {
+		if name := strings.ReplaceAll(f.Name, "\\", "/"); !strings.HasSuffix(name, "/") {
+			out = append(out, ExtractedFile{Path: name, Size: int64(f.UncompressedSize64)})
+		}
+	}
+	return out, nil
 }

@@ -1,7 +1,6 @@
 package xcodecloud
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -302,32 +301,18 @@ func (a *Adapter) extract(ctx context.Context, signedURL, dir string, maxFiles i
 		return nil, err
 	}
 	defer resp.Body.Close()
-	tmp, err := os.CreateTemp("", "xcodecloud-artifact-*.zip")
-	if err != nil {
-		return nil, err
-	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
-	n, err := io.Copy(tmp, io.LimitReader(resp.Body, maxBytes+1))
-	if err != nil {
+	files, err := fsstore.ExtractZipStream(dir, resp.Body, maxFiles, maxBytes)
+	switch {
+	case errors.Is(err, fsstore.ErrArtifactRead):
 		return nil, &provider.Error{Class: provider.ClassTransient, Err: errors.New("artifact download interrupted")}
-	}
-	if n > maxBytes {
-		return nil, fsstore.ErrTooLarge
-	}
-	zr, err := zip.NewReader(tmp, n)
-	if err != nil {
+	case errors.Is(err, fsstore.ErrNotZip):
 		return nil, &provider.Error{Class: provider.ClassInvalid, Err: errors.New("artifact is not a zip archive")}
-	}
-	if _, err := fsstore.ExtractZipDir(dir, zr, maxFiles, maxBytes); err != nil {
+	case err != nil:
 		return nil, err
 	}
-	var out []provider.Artifact
-	for _, f := range zr.File {
-		name := strings.ReplaceAll(f.Name, "\\", "/")
-		if !strings.HasSuffix(name, "/") {
-			out = append(out, provider.Artifact{Name: name, Size: int64(f.UncompressedSize64)})
-		}
+	out := make([]provider.Artifact, 0, len(files))
+	for _, f := range files {
+		out = append(out, provider.Artifact{Name: f.Path, Size: f.Size})
 	}
 	return out, nil
 }

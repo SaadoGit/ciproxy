@@ -1,16 +1,13 @@
 package githubactions
 
 import (
-	"archive/zip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
@@ -267,35 +264,18 @@ func (a *Adapter) extract(ctx context.Context, path, dir string) ([]provider.Art
 		return nil, err
 	}
 	defer resp.Body.Close()
-	f, err := os.CreateTemp("", "ciproxy-artifact-*.zip")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { f.Close(); os.Remove(f.Name()) }()
-	n, err := io.Copy(f, io.LimitReader(resp.Body, fsstore.DefaultArtifactMaxBytes+1))
-	if err != nil {
+	files, err := fsstore.ExtractZipStream(dir, resp.Body, fsstore.DefaultArtifactMaxFiles, fsstore.DefaultArtifactMaxBytes)
+	switch {
+	case errors.Is(err, fsstore.ErrArtifactRead):
 		return nil, &provider.Error{Class: provider.ClassTransient, Err: fmt.Errorf("artifact download: %w", err)}
-	}
-	if n > fsstore.DefaultArtifactMaxBytes {
-		return nil, invalid("artifact zip is larger than %d bytes", fsstore.DefaultArtifactMaxBytes)
-	}
-	zr, err := zip.NewReader(f, n)
-	if err != nil {
-		return nil, invalid("artifact is not a zip: %v", err)
-	}
-	if _, err := fsstore.ExtractZipDir(dir, zr, fsstore.DefaultArtifactMaxFiles, fsstore.DefaultArtifactMaxBytes); err != nil {
+	case errors.Is(err, fsstore.ErrNotZip), errors.Is(err, fsstore.ErrTooLarge):
+		return nil, invalid("artifact: %v", err)
+	case err != nil:
 		return nil, err
 	}
-	var out []provider.Artifact
-	err = fs.WalkDir(os.DirFS(dir), ".", func(p string, e fs.DirEntry, err error) error {
-		if err != nil || e.IsDir() {
-			return err
-		}
-		fi, err := e.Info()
-		if err == nil {
-			out = append(out, provider.Artifact{Name: p, Size: fi.Size()})
-		}
-		return err
-	})
-	return out, err
+	out := make([]provider.Artifact, 0, len(files))
+	for _, f := range files {
+		out = append(out, provider.Artifact{Name: f.Path, Size: f.Size})
+	}
+	return out, nil
 }

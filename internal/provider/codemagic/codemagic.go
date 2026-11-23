@@ -4,7 +4,6 @@
 package codemagic
 
 import (
-	"archive/zip"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -455,31 +454,13 @@ func (a *Adapter) save(body io.Reader, dir, name string) ([]provider.Artifact, e
 // extract spools the zip to a temporary file (it needs random access) and
 // unpacks it into dir by the rules of fsstore.ExtractZipDir.
 func (a *Adapter) extract(body io.Reader, dir string) ([]provider.Artifact, error) {
-	tmp, err := os.CreateTemp("", "ciproxy-codemagic-*.zip")
+	files, err := fsstore.ExtractZipStream(dir, body, maxArtifactFiles, a.maxBytes)
 	if err != nil {
 		return nil, err
 	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
-	n, err := io.Copy(tmp, io.LimitReader(body, a.maxBytes+1))
-	if err == nil && n > a.maxBytes {
-		err = fsstore.ErrTooLarge
-	}
-	if err != nil {
-		return nil, err
-	}
-	zr, err := zip.NewReader(tmp, n)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := fsstore.ExtractZipDir(dir, zr, maxArtifactFiles, a.maxBytes); err != nil {
-		return nil, err
-	}
-	var arts []provider.Artifact
-	for _, f := range zr.File {
-		if name := strings.ReplaceAll(f.Name, "\\", "/"); !strings.HasSuffix(name, "/") {
-			arts = append(arts, provider.Artifact{Name: name, Size: int64(f.UncompressedSize64)})
-		}
+	arts := make([]provider.Artifact, 0, len(files))
+	for _, f := range files {
+		arts = append(arts, provider.Artifact{Name: f.Path, Size: f.Size})
 	}
 	return arts, nil
 }
