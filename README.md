@@ -79,7 +79,7 @@ Download the tarball for your OS/architecture and `SHA256SUMS` from the **Releas
 
 ```sh
 shasum -a 256 -c SHA256SUMS --ignore-missing
-tar -xzf ciproxy_v0.1.0_<os>_<arch>.tar.gz
+tar -xzf ciproxy_0.1.0_<os>_<arch>.tar.gz
 ./ciproxy version
 ```
 
