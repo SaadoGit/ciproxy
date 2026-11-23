@@ -303,3 +303,38 @@ func TestExtract_RejectsZipSlipLinksAndBomb(t *testing.T) {
 		t.Errorf("cap ignoring existing files: %v", err)
 	}
 }
+
+func TestArtifacts_RemoveOneFileConfined(t *testing.T) {
+	home := t.TempDir()
+	s := openStore(t, home, Options{})
+	put(t, s, att, "keep.txt", "keep")
+	put(t, s, att, "out/drop.txt", "drop")
+	if err := s.RemoveArtifact(att, "out/drop.txt"); err != nil {
+		t.Fatalf("RemoveArtifact: %v", err)
+	}
+	if got, _ := s.ListArtifacts(att); fmt.Sprint(paths(got)) != "[keep.txt]" {
+		t.Fatalf("after remove lists %v", paths(got))
+	}
+	if err := s.RemoveArtifact(att, "out/drop.txt"); err != nil {
+		t.Fatalf("removing a missing file: %v", err)
+	}
+	if err := s.RemoveArtifact("never-uploaded", "x.txt"); err != nil {
+		t.Fatalf("removing from a missing attempt dir: %v", err)
+	}
+	for _, rel := range []string{"../other/keep.txt", "/abs", "a/../../x"} {
+		if err := s.RemoveArtifact(att, rel); !errors.Is(err, ErrUnsafePath) {
+			t.Errorf("RemoveArtifact(%q) = %v, want ErrUnsafePath", rel, err)
+		}
+	}
+	outside := filepath.Join(t.TempDir(), "victim.txt")
+	if err := os.WriteFile(outside, []byte("v"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkOrSkip(t, outside, filepath.Join(home, "artifacts", att, "link"))
+	if err := s.RemoveArtifact(att, "link"); err == nil {
+		t.Error("RemoveArtifact of a symlink succeeded")
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatalf("the link's target was touched: %v", err)
+	}
+}

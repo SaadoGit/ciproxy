@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/ciproxy/ciproxy/internal/manifest"
@@ -431,13 +432,15 @@ type LeaseFence struct {
 // lease_expires_at > now (an expired lease is never sent), and no cancel
 // requested: an unsent lease of a canceled run is never sent, and its
 // claim-time expiry finalizes it lost (the leg stays canceled). Effects:
-// bound to the epoch; lease_expires_at = expiresAt (receive time + 60s).
+// bound to the epoch; lease_expires_at = max(current, expiresAt) (receive
+// time + 60s). The expiry never moves earlier: an older, released sync's reply
+// can be computed after a newer one, and a later expiry is always safe for I6.
 func (db *DB) SendLease(ctx context.Context, f LeaseFence, expiresAt, now time.Time) error {
 	if f.Epoch <= 0 {
 		return ErrStale
 	}
 	return db.update(ctx, func(t *txn) error {
-		return t.attemptCAS(f.AttemptID, `UPDATE attempts SET session_epoch = ?, lease_expires_at = ?
+		return t.attemptCAS(f.AttemptID, `UPDATE attempts SET session_epoch = ?, lease_expires_at = MAX(lease_expires_at, ?)
 			WHERE id = ? AND provider_id = ? AND state IN `+liveStates+` AND lease_acked = 0
 			AND session_epoch IN (0, ?) AND lease_expires_at > ? AND cancel_requested_at IS NULL
 			AND EXISTS (SELECT 1 FROM workers WHERE provider_id = ? AND session_epoch = ?)`,
@@ -446,13 +449,14 @@ func (db *DB) SendLease(ctx context.Context, f LeaseFence, expiresAt, now time.T
 }
 
 // RenewLease (§4.1). Guard: attempt live, of the fence's provider, session
-// epoch matches. Effects: lease_expires_at = expiresAt; lease_acked = 1.
+// epoch matches. Effects: lease_expires_at = max(current, expiresAt), never
+// earlier (see SendLease); lease_acked = 1.
 func (db *DB) RenewLease(ctx context.Context, f LeaseFence, expiresAt time.Time) error {
 	if f.Epoch <= 0 {
 		return ErrStale
 	}
 	return db.update(ctx, func(t *txn) error {
-		return t.attemptCAS(f.AttemptID, `UPDATE attempts SET lease_expires_at = ?, lease_acked = 1
+		return t.attemptCAS(f.AttemptID, `UPDATE attempts SET lease_expires_at = MAX(lease_expires_at, ?), lease_acked = 1
 			WHERE id = ? AND provider_id = ? AND state IN `+liveStates+` AND session_epoch = ?`,
 			expiresAt.Unix(), f.AttemptID, f.ProviderID, f.Epoch)
 	})
@@ -978,6 +982,35 @@ func (db *DB) LiveAttempts(ctx context.Context, providerID string) ([]AttemptDet
 // GetAttempt returns one attempt with its leg and run, or ErrNotFound.
 func (db *DB) GetAttempt(ctx context.Context, attemptID string) (AttemptDetail, error) {
 	return one(ctx, db.read.QueryContext, scanAttemptDetail, selectAttempt+" WHERE a.id = ?", attemptID)
+}
+
+// ExternalIDOwners maps each of the given vendor build IDs of one provider to
+// the attempt that recorded it (§3.3: the hub drops Reconcile candidates that
+// belong to another attempt). IDs no attempt recorded are absent from the map.
+func (db *DB) ExternalIDOwners(ctx context.Context, providerID string, externalIDs []string) (map[string]string, error) {
+	owners := map[string]string{}
+	if len(externalIDs) == 0 {
+		return owners, nil
+	}
+	args := []any{providerID}
+	for _, id := range externalIDs {
+		args = append(args, id)
+	}
+	q := `SELECT external_id, id FROM attempts WHERE provider_id = ? AND external_id != '' AND external_id IN (?` +
+		strings.Repeat(",?", len(externalIDs)-1) + `)`
+	rows, err := db.read.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ext, id string
+		if err := rows.Scan(&ext, &id); err != nil {
+			return nil, err
+		}
+		owners[ext] = id
+	}
+	return owners, rows.Err()
 }
 
 // LookupCache returns the live cache entry for the key (expires_at > now).

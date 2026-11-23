@@ -42,6 +42,7 @@ CREATE TABLE attempts (
   created_at INTEGER NOT NULL, started_at INTEGER, finished_at INTEGER, UNIQUE (leg_id, seq));
 CREATE UNIQUE INDEX attempts_one_live ON attempts(leg_id) WHERE state IN ('dispatching','running');
 CREATE INDEX attempts_live ON attempts(provider_id) WHERE state IN ('dispatching','running');
+CREATE INDEX attempts_external ON attempts(provider_id, external_id) WHERE external_id != '';   -- §3.3: drop foreign reconcile candidates
 
 CREATE TABLE remote_refs (                      -- refs this hub created; the only refs it may delete
   run_id TEXT PRIMARY KEY REFERENCES runs(id), ref TEXT NOT NULL, sha TEXT NOT NULL,

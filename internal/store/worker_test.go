@@ -48,6 +48,25 @@ func TestStore_SendLease_BindsEpoch(t *testing.T) {
 	}
 }
 
+// An older, released sync's reply can be computed after a newer one: the
+// lease expiry must never move earlier, or the hub could expire a lease
+// before the deadline of the reply the worker actually read (I6).
+func TestStore_SendLease_NeverLowersExpiry(t *testing.T) {
+	db, _ := openTemp(t)
+	hello(t, db, "boot-1")
+	f := workerLease(t, db, "r1", "att1")
+	ok(t, db.SendLease(testCtx(t), f, at(78), at(18))) // newer sync's reply first
+	ok(t, db.SendLease(testCtx(t), f, at(60), at(0)))  // older sync's reply second
+	if a := getAttempt(t, db, "att1"); !a.LeaseExpiresAt.Equal(at(78)) {
+		t.Fatalf("SendLease lowered the expiry to %v, want %v", a.LeaseExpiresAt, at(78))
+	}
+	ok(t, db.RenewLease(testCtx(t), f, at(90)))
+	ok(t, db.RenewLease(testCtx(t), f, at(80))) // a delayed renewal
+	if a := getAttempt(t, db, "att1"); !a.LeaseExpiresAt.Equal(at(90)) {
+		t.Fatalf("RenewLease lowered the expiry to %v, want %v", a.LeaseExpiresAt, at(90))
+	}
+}
+
 func TestStore_SendLease_RefusesExpiredLease(t *testing.T) {
 	db, _ := openTemp(t)
 	hello(t, db, "boot-1")
