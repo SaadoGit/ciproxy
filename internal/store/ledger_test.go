@@ -118,10 +118,10 @@ func TestStore_FinalizeAttempt_UnknownCommitsReservationAsEstimate(t *testing.T)
 	db, _ := openTemp(t)
 	p, _ := periods()
 	submit(t, db, runSpec("r1", job("a")))
-	a, err := db.ClaimLeg(testCtx(t), meteredClaim(legID("r1", "a"), "att1", p, 12))
+	_, err := db.ClaimLeg(testCtx(t), meteredClaim(legID("r1", "a"), "att1", p, 12))
 	ok(t, err)
 	f := fin("att1", wire.AttemptUnknown)
-	f.BilledMin, f.BilledEstimated, f.BillPeriod = a.ReservedMin, true, &p
+	f.BilledMin, f.BilledEstimated, f.BillPeriod = 99, false, &p // ignored for unknown
 	ok(t, db.FinalizeAttempt(testCtx(t), f))
 	if got := getAttempt(t, db, "att1"); got.BilledMin != 12 || !got.BilledEstimated {
 		t.Fatalf("attempt = %+v, want billed 12 estimated", got)

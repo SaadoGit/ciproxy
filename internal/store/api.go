@@ -428,8 +428,10 @@ type LeaseFence struct {
 
 // SendLease (§4.1, §5.2 Lease). Guard: attempt live and of the fence's
 // provider, lease_acked = 0, session_epoch unset or equal to the fence's,
-// lease_expires_at > now (an expired lease is never sent). Effects: bound to
-// the epoch; lease_expires_at = expiresAt (receive time + 60s).
+// lease_expires_at > now (an expired lease is never sent), and no cancel
+// requested: an unsent lease of a canceled run is never sent, and its
+// claim-time expiry finalizes it lost (the leg stays canceled). Effects:
+// bound to the epoch; lease_expires_at = expiresAt (receive time + 60s).
 func (db *DB) SendLease(ctx context.Context, f LeaseFence, expiresAt, now time.Time) error {
 	if f.Epoch <= 0 {
 		return ErrStale
@@ -437,7 +439,7 @@ func (db *DB) SendLease(ctx context.Context, f LeaseFence, expiresAt, now time.T
 	return db.update(ctx, func(t *txn) error {
 		return t.attemptCAS(f.AttemptID, `UPDATE attempts SET session_epoch = ?, lease_expires_at = ?
 			WHERE id = ? AND provider_id = ? AND state IN `+liveStates+` AND lease_acked = 0
-			AND session_epoch IN (0, ?) AND lease_expires_at > ?
+			AND session_epoch IN (0, ?) AND lease_expires_at > ? AND cancel_requested_at IS NULL
 			AND EXISTS (SELECT 1 FROM workers WHERE provider_id = ? AND session_epoch = ?)`,
 			f.Epoch, expiresAt.Unix(), f.AttemptID, f.ProviderID, f.Epoch, now.Unix(), f.ProviderID, f.Epoch)
 	})
@@ -508,7 +510,8 @@ type Finalize struct {
 	StartedAt time.Time
 	// BilledMin is computed by the caller: Progress.BilledMinutes when the
 	// adapter reports it, else ceil(wall minutes) × weight (quota package).
-	// For unknown it is the reservation, with BilledEstimated (§3.3).
+	// For unknown the store ignores both fields and bills the attempt's own
+	// reservation with billed_estimated = 1 (§3.3).
 	BilledMin       float64
 	BilledEstimated bool
 	// BillPeriod is the period containing Now, where BilledMin is added to
@@ -579,18 +582,13 @@ func (db *DB) RequestAttemptCancel(ctx context.Context, attemptID string, now ti
 }
 
 // RecordStaleResult (§4.2 last bullet): a result the lease fence rejected.
-// Guard: attempt lost. Effects: msg recorded in err_msg; the leg carries
-// outcome_unknown, since the job may have completed its side effects.
+// Guard: attempt lost. Effects: msg recorded in err_msg, and nothing else.
+// The leg is not touched: when the lost attempt ended it, FinalizeAttempt
+// already set outcome_unknown; when the leg was retried, its later outcome
+// stands.
 func (db *DB) RecordStaleResult(ctx context.Context, attemptID, msg string, now time.Time) error {
 	return db.update(ctx, func(t *txn) error {
-		if err := t.attemptCAS(attemptID, `UPDATE attempts SET err_msg = ? WHERE id = ? AND state = 'lost'`,
-			msg, attemptID); err != nil {
-			return err
-		}
-		// A canceled or skipped leg keeps its reason: nobody waits on its outcome.
-		_, err := t.exec(`UPDATE legs SET reason = 'outcome_unknown'
-			WHERE id = (SELECT leg_id FROM attempts WHERE id = ?) AND state NOT IN ('canceled','skipped')`, attemptID)
-		return err
+		return t.attemptCAS(attemptID, `UPDATE attempts SET err_msg = ? WHERE id = ? AND state = 'lost'`, msg, attemptID)
 	})
 }
 
@@ -863,15 +861,24 @@ func (db *DB) DeleteExpiredCache(ctx context.Context, now time.Time) (int64, err
 }
 
 // DeleteExpiredRuns (retention.runs, §2.3). Effects: terminal runs finished
-// before the cutoff deleted with their legs and attempts, but only when they
-// have no remote_refs row or it is deleted or moved.
+// before the cutoff deleted with their legs, attempts and the cache entries
+// those attempts back, but only when every attempt is physically terminal
+// (none dispatching or running, as §5.4 Delete) and they have no remote_refs
+// row or it is deleted or moved.
 func (db *DB) DeleteExpiredRuns(ctx context.Context, finishedBefore time.Time) (int64, error) {
 	var n int64
 	err := db.update(ctx, func(t *txn) error {
 		const doomed = `SELECT id FROM runs WHERE state <> 'active' AND finished_at IS NOT NULL AND finished_at < ?
-			AND NOT EXISTS (SELECT 1 FROM remote_refs r WHERE r.run_id = runs.id AND r.state NOT IN ('deleted','moved'))`
+			AND NOT EXISTS (SELECT 1 FROM remote_refs r WHERE r.run_id = runs.id AND r.state NOT IN ('deleted','moved'))
+			AND NOT EXISTS (SELECT 1 FROM attempts a JOIN legs l ON l.id = a.leg_id
+				WHERE l.run_id = runs.id AND a.state IN ` + liveStates + `)`
 		cutoff := finishedBefore.Unix()
 		if _, err := t.exec(`UPDATE runs SET superseded_by = NULL WHERE superseded_by IN (`+doomed+`)`, cutoff); err != nil {
+			return err
+		}
+		// A cache hit must never point at a deleted attempt.
+		if _, err := t.exec(`DELETE FROM cache_entries WHERE attempt_id IN (SELECT a.id FROM attempts a
+			JOIN legs l ON l.id = a.leg_id WHERE l.run_id IN (`+doomed+`))`, cutoff); err != nil {
 			return err
 		}
 		if _, err := t.exec(`DELETE FROM remote_refs WHERE run_id IN (`+doomed+`)`, cutoff); err != nil {

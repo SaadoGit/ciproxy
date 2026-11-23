@@ -8,29 +8,31 @@ package store
 //                          TestStore_SubmissionIDReplayReturnsOriginal (replay untouched, supersedes nothing)
 //   MarkSourceReady ...... TestStore_MarkSourceReady_InsertsLegsAndAdvances, TestStore_MarkSourceReady_RequiresPending,
 //                          TestStore_MarkSourceReady_SupersedesOlderByIDOrder,
-//                          TestStore_MarkSourceReady_ArrivingRunCanceledWhenNewerActive,
+//                          TestStore_MarkSourceReady_ArrivingRunCanceledWhenNewerActive (newer run ready),
+//                          TestStore_MarkSourceReady_PendingNewerRunCancelsNothing (newer fails / becomes ready),
 //                          TestStore_MarkSourceReady_NoSupersedeWhenNotApplicable
 //   Advance(run) ......... TestStore_Advance_* (below, §4.2 rows 1–4), TestStore_Advance_PublicBumpsVersionOnly
 //   ClaimLeg ............. TestStore_ClaimIsExclusive, TestStore_ClaimLeg_RequiresQueuedLegAndActiveRun,
 //                          TestStore_ClaimLeg_CapacityGuard, TestStore_ClaimLeg_QuotaAdmission (ledger_test.go)
 //   MarkDispatched ....... TestStore_MarkDispatched_PersistsHandle
 //   SendLease ............ TestStore_SendLease_BindsEpoch, TestStore_SendLease_RefusesExpiredLease,
-//                          TestStore_SendLease_RefusesOtherEpochOrProvider, TestStore_SendLease_RefusesAckedLease (worker_test.go)
+//                          TestStore_SendLease_RefusesOtherEpochOrProvider, TestStore_SendLease_RefusesAckedLease,
+//                          TestStore_SendLease_RefusesCanceledAttempt (worker_test.go)
 //   RenewLease ........... TestStore_RenewLease_AcksAndMovesExpiry (worker_test.go)
 //   AcceptLog ............ TestStore_AcceptLog_OffsetGuard (worker_test.go)
 //   RequestCancel ........ TestStore_RequestCancel_CancelsEveryNonTerminalLeg, TestStore_RequestCancel_PendingRun
 //   FinalizeAttempt ...... TestStore_FinalizeAttempt_LegOutcomes, TestStore_FinalizeIsIdempotent,
 //                          TestStore_FinalizeRacesCancel_BillsOnceNoCache, TestStore_FinalizeAttempt_CacheConditions,
-//                          TestLedger_* (ledger_test.go)
+//                          TestLedger_*, TestStore_FinalizeAttempt_UnknownCommitsReservationAsEstimate (ledger_test.go)
 //   ExpireLease .......... TestStore_ExpireLease_ArmedValueGuard, TestStore_ExpireLease_RenewalFirstMakesItStale (worker_test.go)
 //   every guard .......... TestStore_StaleGuardChangesNothing; version++ TestStore_VersionBumpsOnEveryChange
 //
 // Transitions beyond §4.1 (api.go): MarkStarted TestStore_MarkStarted_LegRunning; RequestAttemptCancel
-// TestStore_RequestAttemptCancel_TimeoutBackstop; RecordStaleResult TestStore_RecordStaleResult_LegCarriesOutcomeUnknown;
+// TestStore_RequestAttemptCancel_TimeoutBackstop; RecordStaleResult TestStore_RecordStaleResult_{AfterRetryPassed,BeforeRetryPassed,LegEndedByLostAttempt};
 // ExpireQueuedLeg TestStore_ExpireQueuedLeg_ArmedValue; FailSource TestStore_FailSource_ErrorsPendingRun;
 // WorkerHello TestStore_WorkerHello_{Greater,Equal,Smaller}BootID*; RecordWorkerSync TestStore_RecordWorkerSync_EpochGuard;
 // ExtendLiveLeases TestStore_ExtendLiveLeases_OnlyLeasedLiveAttempts (worker_test.go); provider health and
-// janitor in health_test.go; migration TestStore_Migrate_* (migrate_test.go).
+// janitor in health_test.go (DeleteExpiredRuns_{RespectsRemoteRefs,WaitsForLiveAttempts,RemovesItsCacheEntries}); migration TestStore_Migrate_* (migrate_test.go).
 //
 // §4.2 table rows
 //   created → blocked (unfinished after) ......... TestStore_MarkSourceReady_InsertsLegsAndAdvances
@@ -53,7 +55,8 @@ package store
 //   at most two attempts per leg ................. TestStore_OneLiveAttemptPerLeg
 //   run state once every leg is terminal ......... TestStore_Advance_RunStateDerivation, TestStore_RequestCancel_CancelsEveryNonTerminalLeg
 //   canceled leg stays canceled, late attempt .... TestStore_FinalizeRacesCancel_BillsOnceNoCache
-//   stale result rejected by the fence ........... TestStore_RecordStaleResult_LegCarriesOutcomeUnknown
+//   stale result rejected by the fence ........... TestStore_RecordStaleResult_AfterRetryPassed, _BeforeRetryPassed,
+//                                                  _LegEndedByLostAttempt (err_msg only; outcome_unknown comes from finalize)
 
 import (
 	"errors"
@@ -206,7 +209,7 @@ func TestStore_MarkSourceReady_SupersedesOlderByIDOrder(t *testing.T) {
 func TestStore_MarkSourceReady_ArrivingRunCanceledWhenNewerActive(t *testing.T) {
 	db, _ := openTemp(t)
 	submit(t, db, runSpec("r01"))
-	submit(t, db, runSpec("r02")) // newer, still pending
+	submit(t, db, runSpec("r02", job("a"))) // newer and ready; it did not supersede (Supersede false)
 	in := *ready("r01", at(3), job("a"), job("b", "a"))
 	in.Supersede = true
 	ok(t, db.MarkSourceReady(testCtx(t), "r01", in))
@@ -226,6 +229,41 @@ func TestStore_MarkSourceReady_ArrivingRunCanceledWhenNewerActive(t *testing.T) 
 	if r := getRun(t, db, "r02").Run; r.State != wire.RunActive {
 		t.Fatalf("newer run %s, want untouched", r.State)
 	}
+}
+
+func TestStore_MarkSourceReady_PendingNewerRunCancelsNothing(t *testing.T) {
+	setup := func(t *testing.T) *DB {
+		db, _ := openTemp(t)
+		submit(t, db, runSpec("r01"))
+		submit(t, db, runSpec("r02")) // newer, still uploading
+		in := *ready("r01", at(3), job("a"))
+		in.Supersede = true
+		ok(t, db.MarkSourceReady(testCtx(t), "r01", in))
+		if r := getRun(t, db, "r01").Run; r.State != wire.RunActive {
+			t.Fatalf("r01 = %+v, want active: a pending newer run may still fail its upload", r)
+		}
+		return db
+	}
+	t.Run("newer upload fails", func(t *testing.T) {
+		db := setup(t)
+		ok(t, db.FailSource(testCtx(t), "r02", wire.RunErrorSourceTimeout, "", at(600)))
+		if r := getRun(t, db, "r01").Run; r.State != wire.RunActive || r.CancelReason != wire.CancelNone {
+			t.Fatalf("r01 = %+v after r02 failed, want unaffected", r)
+		}
+	})
+	t.Run("newer becomes ready", func(t *testing.T) {
+		db := setup(t)
+		in := *ready("r02", at(9), job("a"))
+		in.Supersede = true
+		ok(t, db.MarkSourceReady(testCtx(t), "r02", in))
+		r := getRun(t, db, "r01").Run
+		if r.State != wire.RunCanceled || r.CancelReason != wire.CancelSuperseded || r.SupersededBy != "r02" {
+			t.Fatalf("r01 = %+v, want canceled superseded by r02", r)
+		}
+		if r := getRun(t, db, "r02").Run; r.State != wire.RunActive {
+			t.Fatalf("r02 = %s, want active", r.State)
+		}
+	})
 }
 
 func TestStore_MarkSourceReady_NoSupersedeWhenNotApplicable(t *testing.T) {
@@ -929,22 +967,58 @@ func TestStore_ExpireQueuedLeg_ArmedValue(t *testing.T) {
 	stale(t, db.ExpireQueuedLeg(testCtx(t), l, at(600), at(2001)))
 }
 
-func TestStore_RecordStaleResult_LegCarriesOutcomeUnknown(t *testing.T) {
-	db, _ := openTemp(t)
-	submit(t, db, runSpec("r1", job("a")))
-	l := legID("r1", "a")
-	c := claimIn(l, "att1", worker)
+// lostWorkerAttempt claims leg a of r1 for the worker and expires its lease.
+func lostWorkerAttempt(t *testing.T, db *DB, j manifest.Job) {
+	t.Helper()
+	submit(t, db, runSpec("r1", j))
+	c := claimIn(legID("r1", "a"), "att1", worker)
 	c.LeaseExpiresAt = at(60)
 	_, err := db.ClaimLeg(testCtx(t), c)
 	ok(t, err)
-	stale(t, db.RecordStaleResult(testCtx(t), "att1", "late result", at(70))) // not lost yet
+	stale(t, db.RecordStaleResult(testCtx(t), "att1", "late result", at(50))) // not lost yet
 	ok(t, db.ExpireLease(testCtx(t), "att1", at(60), at(61)))
-	ok(t, db.RecordStaleResult(testCtx(t), "att1", "result after the lease expired", at(70)))
-	if a := getAttempt(t, db, "att1"); a.ErrMsg != "result after the lease expired" || a.State != wire.AttemptLost {
-		t.Fatalf("attempt = %+v", a)
+}
+
+func assertStaleRecorded(t *testing.T, db *DB, leg wire.LegState, reason wire.LegReason) {
+	t.Helper()
+	if a := getAttempt(t, db, "att1"); a.State != wire.AttemptLost || a.ErrMsg != "result after the lease expired" {
+		t.Fatalf("lost attempt = %s err_msg %q", a.State, a.ErrMsg)
 	}
-	if got := getLeg(t, db, l); got.Reason != wire.ReasonOutcomeUnknown || got.State != wire.LegQueued {
-		t.Fatalf("leg = %s/%s, want requeued carrying outcome_unknown", got.State, got.Reason)
+	if l := getLeg(t, db, legID("r1", "a")); l.State != leg || l.Reason != reason {
+		t.Fatalf("leg = %s/%q, want %s/%q", l.State, l.Reason, leg, reason)
+	}
+}
+
+func TestStore_RecordStaleResult_AfterRetryPassed(t *testing.T) {
+	db, _ := openTemp(t)
+	lostWorkerAttempt(t, db, job("a"))
+	passLeg(t, db, legID("r1", "a"), "att2", at(300))
+	ok(t, db.RecordStaleResult(testCtx(t), "att1", "result after the lease expired", at(400)))
+	assertStaleRecorded(t, db, wire.LegPassed, wire.ReasonNone)
+}
+
+func TestStore_RecordStaleResult_BeforeRetryPassed(t *testing.T) {
+	db, _ := openTemp(t)
+	lostWorkerAttempt(t, db, job("a"))
+	ok(t, db.RecordStaleResult(testCtx(t), "att1", "result after the lease expired", at(70)))
+	if l := getLeg(t, db, legID("r1", "a")); l.State != wire.LegQueued || l.Reason != wire.ReasonNone {
+		t.Fatalf("leg = %s/%q, want queued and untouched by the stale result", l.State, l.Reason)
+	}
+	passLeg(t, db, legID("r1", "a"), "att2", at(300))
+	assertStaleRecorded(t, db, wire.LegPassed, wire.ReasonNone)
+}
+
+func TestStore_RecordStaleResult_LegEndedByLostAttempt(t *testing.T) {
+	db, _ := openTemp(t)
+	lostWorkerAttempt(t, db, neverRetry(job("a")))
+	if l := getLeg(t, db, legID("r1", "a")); l.State != wire.LegErrored || l.Reason != wire.ReasonOutcomeUnknown {
+		t.Fatalf("leg after the lost attempt = %s/%q, want errored (outcome_unknown) from finalize", l.State, l.Reason)
+	}
+	before := getLeg(t, db, legID("r1", "a"))
+	ok(t, db.RecordStaleResult(testCtx(t), "att1", "result after the lease expired", at(70)))
+	assertStaleRecorded(t, db, wire.LegErrored, wire.ReasonOutcomeUnknown)
+	if after := getLeg(t, db, legID("r1", "a")); !after.FinishedAt.Equal(before.FinishedAt) {
+		t.Fatalf("stale result changed the leg: %+v -> %+v", before, after)
 	}
 }
 

@@ -153,6 +153,58 @@ func TestStore_DeleteExpiredRuns_RespectsRemoteRefs(t *testing.T) {
 	}
 }
 
+func TestStore_DeleteExpiredRuns_WaitsForLiveAttempts(t *testing.T) {
+	db, _ := openTemp(t)
+	ctx := testCtx(t)
+	p, _ := periods()
+	submit(t, db, runSpec("r1", job("a")))
+	_, err := db.ClaimLeg(ctx, meteredClaim(legID("r1", "a"), "att1", p, 10))
+	ok(t, err)
+	dispatch(t, db, "att1")
+	ok(t, db.RequestCancel(ctx, "r1", wire.CancelUser, at(10))) // terminal run, vendor still running
+
+	n, err := db.DeleteExpiredRuns(ctx, at(1000))
+	ok(t, err)
+	if n != 0 || getRun(t, db, "r1").Run.ID != "r1" {
+		t.Fatalf("deleted %d runs while an attempt was live, want 0", n)
+	}
+	f := fin("att1", wire.AttemptCanceled)
+	f.BilledMin, f.BillPeriod, f.Now = 4, &p, at(20)
+	ok(t, db.FinalizeAttempt(ctx, f))
+	n, err = db.DeleteExpiredRuns(ctx, at(1000))
+	ok(t, err)
+	if n != 1 {
+		t.Fatalf("deleted %d runs once the attempt ended, want 1", n)
+	}
+	if _, err := db.GetRun(ctx, "r1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetRun after delete = %v", err)
+	}
+	if q := quotaRow(t, db, hosted, p.Start); q.ReservedMin != 0 || q.UsedMin != 4 {
+		t.Fatalf("ledger = %+v, want reserved 0 and used 4 kept as history", q)
+	}
+}
+
+func TestStore_DeleteExpiredRuns_RemovesItsCacheEntries(t *testing.T) {
+	db, _ := openTemp(t)
+	ctx := testCtx(t)
+	submit(t, db, runSpec("old", job("a")))
+	passLeg(t, db, legID("old", "a"), "att-old", at(10))
+	submit(t, db, runSpec("new", job("b")))
+	passLeg(t, db, legID("new", "b"), "att-new", at(2000))
+	if c := cacheEntries(t, db); len(c) != 2 {
+		t.Fatalf("cache = %+v, want two entries", c)
+	}
+	n, err := db.DeleteExpiredRuns(ctx, at(1000))
+	ok(t, err)
+	c := cacheEntries(t, db)
+	if n != 1 || len(c) != 1 || c[0].AttemptID != "att-new" {
+		t.Fatalf("deleted %d runs, cache left %+v; want only the entry of the kept run", n, c)
+	}
+	if _, found, err := db.LookupCache(ctx, "example-app", "a", "hash-a", at(1001)); err != nil || found {
+		t.Fatalf("lookup of the deleted run's entry: found=%v err=%v", found, err)
+	}
+}
+
 func TestStore_Reads(t *testing.T) {
 	db, _ := openTemp(t)
 	ctx := testCtx(t)

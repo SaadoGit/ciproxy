@@ -87,6 +87,30 @@ func TestStore_SendLease_RefusesAckedLease(t *testing.T) {
 	stale(t, db.SendLease(testCtx(t), f, at(90), t0))
 }
 
+func TestStore_SendLease_RefusesCanceledAttempt(t *testing.T) {
+	db, _ := openTemp(t)
+	hello(t, db, "boot-1")
+	sent := workerLease(t, db, "r1", "sent")
+	ok(t, db.SendLease(testCtx(t), sent, at(70), t0))
+	unsent := workerLease(t, db, "r2", "unsent")
+	ok(t, db.RequestCancel(testCtx(t), "r1", wire.CancelUser, at(10)))
+	ok(t, db.RequestCancel(testCtx(t), "r2", wire.CancelUser, at(10)))
+
+	stale(t, db.SendLease(testCtx(t), unsent, at(80), at(11)))
+	stale(t, db.SendLease(testCtx(t), sent, at(80), at(11)))
+	// A lease the worker already holds is still renewed while it stops the job.
+	ok(t, db.RenewLease(testCtx(t), sent, at(80)))
+
+	// The never-sent lease runs out at its claim-time expiry; the leg stays canceled.
+	ok(t, db.ExpireLease(testCtx(t), "unsent", at(60), at(61)))
+	if a := getAttempt(t, db, "unsent"); a.State != wire.AttemptLost {
+		t.Fatalf("unsent attempt = %s, want lost", a.State)
+	}
+	if l := getLeg(t, db, legID("r2", "a")); l.State != wire.LegCanceled || l.Reason != wire.ReasonUser {
+		t.Fatalf("leg = %s/%s, want canceled (user)", l.State, l.Reason)
+	}
+}
+
 func TestStore_RenewLease_AcksAndMovesExpiry(t *testing.T) {
 	db, _ := openTemp(t)
 	hello(t, db, "boot-1")

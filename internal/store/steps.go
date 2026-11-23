@@ -49,12 +49,14 @@ func (t *txn) markSourceReady(runID string, in SourceReady) error {
 	if in.Supersede && run.Branch != "" {
 		key := []any{run.Project, run.Branch, run.Target}
 		var newer string
-		if err := t.row(`SELECT COALESCE(MAX(id), '') FROM runs
-			WHERE project = ? AND branch = ? AND target = ? AND state = 'active' AND id > ?`,
+		// Only a newer run that is ready counts: a pending one may still fail
+		// its upload, and a run whose upload fails cancels nothing (§4.6).
+		if err := t.row(`SELECT COALESCE(MAX(id), '') FROM runs WHERE project = ? AND branch = ? AND target = ?
+			AND state = 'active' AND source_state = 'ready' AND id > ?`,
 			append(key, runID), &newer); err != nil {
 			return err
 		}
-		if newer != "" { // a newer run already exists: this one is the one superseded
+		if newer != "" { // a newer ready run exists: this one is the one superseded
 			return t.cancelRun(runID, wire.CancelSuperseded, newer, in.Now)
 		}
 		older, err := t.ids(`SELECT id FROM runs
@@ -263,6 +265,9 @@ func (t *txn) finalize(in Finalize) error {
 	if !a.Live() {
 		return ErrStale
 	}
+	if in.State == wire.AttemptUnknown { // §3.3: the reservation is committed as an estimate
+		in.BilledMin, in.BilledEstimated = a.ReservedMin, true
+	}
 	if err := t.cas(`UPDATE attempts SET state = ?, exit_code = ?, err_class = ?, err_msg = ?, artifacts_state = ?,
 		started_at = COALESCE(started_at, ?), billed_min = ?, billed_estimated = ?, finished_at = ?
 		WHERE id = ? AND state IN `+liveStates,
@@ -274,7 +279,7 @@ func (t *txn) finalize(in Finalize) error {
 
 	// Ledger (§4.4): the live guard above makes both of these happen once.
 	if !a.ReservedPeriodStart.IsZero() {
-		if _, err := t.exec(`UPDATE provider_quotas SET reserved_min = MAX(0, reserved_min - ?)
+		if _, err := t.exec(`UPDATE provider_quotas SET reserved_min = reserved_min - ?
 			WHERE provider_id = ? AND period_start = ?`, a.ReservedMin, a.ProviderID, a.ReservedPeriodStart.Unix()); err != nil {
 			return err
 		}
