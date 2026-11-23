@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ciproxy/ciproxy/internal/contain"
 )
 
 // Remote refs (DESIGN §5.4): the hub's view of the SCM remote, kept in its
@@ -116,25 +118,37 @@ func remote(bareDir, remoteURL, token string) (runner, error) {
 // keeps stdout when git fails (a failed push reports its per-ref status
 // there) and classifies a refused credential (ErrRemoteAuth) and a timeout
 // (ErrRemoteTimeout).
+//
+// git runs contained (a process group on Unix, a Job Object on Windows), and
+// a timeout or a cancel kills the whole tree: git leaves the network to a
+// transport helper (git-remote-http), which killing git alone would leave
+// running, holding the repository (on Windows, against removal too) until its
+// own low-speed limit ends it. When talk returns, nothing of the tree runs.
 func (c runner) talk(ctx context.Context, args ...string) ([]byte, error) {
 	if err := checkVersion(); err != nil {
 		return nil, err
 	}
 	tctx, cancel := context.WithTimeout(ctx, RemoteTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(tctx, "git", append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "gc.auto=0"}, args...)...)
-	cmd.Dir, cmd.Env = c.dir, hardenedEnv(c.env, false)
-	cmd.WaitDelay = time.Second // a stalled transport helper keeps the pipes open after git is killed
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	p, err := contain.Start(contain.Cmd{Path: "git",
+		Args: append([]string{"git", "-c", "core.hooksPath=" + os.DevNull, "-c", "gc.auto=0"}, args...),
+		Dir:  c.dir, Env: hardenedEnv(c.env, false), Output: &stdout, Stderr: &stderr})
+	if err != nil {
+		return nil, fmt.Errorf("gitx: git %s: %w", args[0], err)
+	}
+	stop := context.AfterFunc(tctx, func() { _ = p.Fence() })
+	exit, err := p.Wait()
+	stop()
 	switch {
-	case err == nil:
+	case err == nil && exit.Code == 0:
 		return stdout.Bytes(), nil
 	case ctx.Err() != nil:
 		return nil, ctx.Err()
 	case tctx.Err() != nil:
 		return stdout.Bytes(), fmt.Errorf("%w: git %s gave no answer within %s", ErrRemoteTimeout, args[0], RemoteTimeout)
+	case err == nil:
+		err = fmt.Errorf("exit status %d", exit.Code)
 	}
 	ge := &gitError{args: args, err: err, stderr: strings.TrimSpace(stderr.String())}
 	if authRefused(ge.stderr) {

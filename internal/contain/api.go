@@ -118,6 +118,10 @@ type Cmd struct {
 	// does not copy anything until the process exists; Wait returns after the
 	// last byte was written. nil discards.
 	Output io.Writer
+	// Stderr, when set, receives stderr apart, on the same terms as Output,
+	// and Output then receives stdout only (a caller that parses one stream
+	// and reports the other, such as gitx).
+	Stderr io.Writer
 
 	// Worker and Attempt label the container (§6.4). Worker empty (a
 	// `ciproxy exec` outside a worker) means no worker label, so no Sweep can
@@ -160,8 +164,8 @@ type Proc struct {
 
 	exited  chan struct{} // closed by the reaper once the leader is reaped
 	waitErr error         // cmd.Wait's error, readable after exited
-	copied  chan struct{} // closed when the output copier ends; nil without Output
-	outR    *os.File
+	copied  chan struct{} // closed when every output copier ended; nil without Output and Stderr
+	outR    []*os.File    // read ends of the output pipes
 
 	mu         sync.Mutex
 	gone       bool      // the leader is reaped and the tree is empty: never signal again
@@ -225,12 +229,36 @@ func Start(c Cmd) (*Proc, error) {
 			return nil, fmt.Errorf("contain: journal: %w", err)
 		}
 	}
-	var outW *os.File
-	if c.Output != nil {
-		if p.outR, outW, err = os.Pipe(); err != nil {
+	var outW []*os.File // write ends, closed once the child holds its copies
+	var sinks []io.Writer
+	closeAll := func(fs []*os.File) {
+		for _, f := range fs {
+			f.Close()
+		}
+	}
+	pipe := func(dst io.Writer) (*os.File, error) {
+		r, w, err := os.Pipe()
+		if err != nil {
+			closeAll(p.outR)
+			closeAll(outW)
 			return nil, fmt.Errorf("contain: %w", err)
 		}
-		cmd.Stdout, cmd.Stderr = outW, outW
+		p.outR, outW, sinks = append(p.outR, r), append(outW, w), append(sinks, dst)
+		return w, nil
+	}
+	if c.Output != nil {
+		w, err := pipe(c.Output)
+		if err != nil {
+			return nil, err
+		}
+		cmd.Stdout, cmd.Stderr = w, w
+	}
+	if c.Stderr != nil {
+		w, err := pipe(c.Stderr)
+		if err != nil {
+			return nil, err
+		}
+		cmd.Stderr = w
 	}
 	ready := func(pid int, leaderStart int64) error {
 		if c.Journal == nil {
@@ -243,26 +271,28 @@ func Start(c Cmd) (*Proc, error) {
 		return nil
 	}
 	p.sys, err = startContained(cmd, ready)
-	if outW != nil {
-		outW.Close() // the child holds its own copy
-	}
+	closeAll(outW) // the child holds its own copies
 	if err != nil {
-		if p.outR != nil {
-			p.outR.Close()
-		}
+		closeAll(p.outR)
 		if p.docker != nil {
 			err = errors.Join(err, p.docker.removeAll()) // the client may have created it
 		}
 		return nil, err
 	}
 	p.cmd = cmd
-	if p.outR != nil {
+	if len(p.outR) > 0 {
 		p.copied = make(chan struct{})
+		var copiers sync.WaitGroup
+		for i, r := range p.outR {
+			copiers.Go(func() {
+				if _, err := io.Copy(sinks[i], r); err != nil {
+					io.Copy(io.Discard, r) // keep the pipe drained so the job never blocks
+				}
+			})
+		}
 		go func() {
-			defer close(p.copied)
-			if _, err := io.Copy(c.Output, p.outR); err != nil {
-				io.Copy(io.Discard, p.outR) // keep the pipe drained so the job never blocks
-			}
+			copiers.Wait()
+			close(p.copied)
 		}()
 	}
 	go func() {
@@ -295,10 +325,14 @@ func (p *Proc) Wait() (Exit, error) {
 			select {
 			case <-p.copied:
 			case <-time.After(drainTimeout):
-				p.outR.Close()
+				for _, r := range p.outR {
+					r.Close()
+				}
 				<-p.copied
 			}
-			p.outR.Close()
+			for _, r := range p.outR {
+				r.Close()
+			}
 		}
 		var errs []error
 		if p.docker != nil {

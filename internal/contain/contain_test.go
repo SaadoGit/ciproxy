@@ -233,6 +233,24 @@ func TestContain_OutputMergedAndExitCode(t *testing.T) {
 	}
 }
 
+func TestContain_StderrApartFromOutput(t *testing.T) {
+	for _, withOutput := range []bool{true, false} {
+		var out, errOut bytes.Buffer
+		c := helperCmd(t, "echo")
+		if withOutput {
+			c.Output = &out
+		}
+		c.Stderr = &errOut
+		ex, err := mustStart(t, c).Wait()
+		if err != nil || ex != (Exit{Code: 3}) {
+			t.Fatalf("Wait = %+v, %v; want code 3", ex, err)
+		}
+		if want := map[bool]string{true: "out", false: ""}[withOutput]; out.String() != want || errOut.String() != "err" {
+			t.Fatalf("Output %v: stdout %q, stderr %q; want %q and %q", withOutput, out.String(), errOut.String(), want, "err")
+		}
+	}
+}
+
 func TestContain_JournalCalledTwiceInOrder(t *testing.T) {
 	var mu sync.Mutex
 	var got []Entry
