@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -270,7 +271,7 @@ type Unpublished struct {
 	Commits   int
 	Blobs     []Blob
 	BlobBytes int64
-	Paths     []string // every file path in a new tree: the filename denylist's input
+	Paths     []string // every path at which a new blob appears: the filename denylist's input
 }
 
 // NewObjects lists what pushing sha would publish, as of the last FetchHeads.
@@ -312,6 +313,7 @@ func NewObjects(ctx context.Context, bareDir, sha string) (Unpublished, error) {
 		return u, err
 	}
 	var trees []Blob
+	newBlob := map[string]bool{}
 	for _, l := range strings.Split(strings.TrimSpace(string(check)), "\n") {
 		f := strings.Fields(l)
 		if len(f) != 3 {
@@ -323,6 +325,7 @@ func NewObjects(ctx context.Context, bareDir, sha string) (Unpublished, error) {
 			u.Commits++
 		case "blob":
 			u.Blobs = append(u.Blobs, Blob{OID: f[0], Path: paths[f[0]], Size: size})
+			newBlob[f[0]] = true
 			u.BlobBytes += size
 		case "tree":
 			trees = append(trees, Blob{OID: f[0], Path: paths[f[0]], Size: size})
@@ -334,8 +337,8 @@ func NewObjects(ctx context.Context, bareDir, sha string) (Unpublished, error) {
 			if sp < 0 || nul < sp || len(data) < nul+21 {
 				return fmt.Errorf("gitx: malformed tree %s", t.OID)
 			}
-			mode, name := string(data[:sp]), string(data[sp+1:nul])
-			if mode != "40000" && mode != "160000" {
+			name, oid := string(data[sp+1:nul]), hex.EncodeToString(data[nul+1:nul+21])
+			if newBlob[oid] {
 				p := name
 				if t.Path != "" {
 					p = t.Path + "/" + name

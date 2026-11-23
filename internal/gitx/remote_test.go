@@ -181,7 +181,7 @@ func TestRemote_NewObjectsCountsBlobsAndPaths(t *testing.T) {
 	commit(t, r.work, "published", map[string]string{"old.txt": "old\n", "dir/keep.txt": "keep\n"})
 	r.publish("main")
 	commit(t, r.work, "one", map[string]string{"dir/new.txt": "new\n", "dir/keep-copy.txt": "keep\n"})
-	head := commit(t, r.work, "two", map[string]string{"top.bin": "\x00\x01\x02"})
+	head := commit(t, r.work, "two", map[string]string{"top.bin": "\x00\x01\x02", "a.cfg": "same\n", "cfg/.env": "same\n"})
 	r.pin("run1", head)
 	r.fetch()
 
@@ -195,13 +195,16 @@ func TestRemote_NewObjectsCountsBlobsAndPaths(t *testing.T) {
 	}
 	slices.Sort(blobs)
 	slices.Sort(u.Paths)
-	if u.Commits != 2 || !slices.Equal(blobs, []string{"dir/new.txt", "top.bin"}) || u.BlobBytes != 4+3 {
+	if u.Commits != 2 || len(blobs) != 3 || u.BlobBytes != 4+3+5 { // one blob for both copies of "same"
 		t.Fatalf("unpublished %+v", u)
 	}
-	// Paths covers every file of a new tree: keep-copy.txt reuses a published
-	// blob but is a new path, so the denylist still sees it.
-	// (Each new tree once: dir/ is shared by both commits, the root is not.)
-	if !slices.Equal(u.Paths, []string{"dir/keep-copy.txt", "dir/keep.txt", "dir/new.txt", "old.txt", "old.txt", "top.bin"}) {
+	if blobs = slices.DeleteFunc(blobs, func(p string) bool { return p == "a.cfg" || p == "cfg/.env" }); !slices.Equal(blobs, []string{"dir/new.txt", "top.bin"}) {
+		t.Fatalf("unpublished %+v", u)
+	}
+	// Paths lists every path of a new blob, and only those: keep-copy.txt reuses
+	// a published blob, so it publishes nothing new; the blob at a.cfg and
+	// cfg/.env is listed once by rev-list but both paths are here.
+	if !slices.Equal(u.Paths, []string{"a.cfg", "cfg/.env", "dir/new.txt", "top.bin"}) {
 		t.Fatalf("paths %v", u.Paths)
 	}
 	var got []string
@@ -210,7 +213,7 @@ func TestRemote_NewObjectsCountsBlobsAndPaths(t *testing.T) {
 		return nil
 	})
 	slices.Sort(got)
-	if err != nil || !slices.Equal(got, []string{"dir/new.txt=new\n", "top.bin=\x00\x01\x02"}) {
+	if err != nil || len(got) != 3 || got[1] != "dir/new.txt=new\n" || got[2] != "top.bin=\x00\x01\x02" {
 		t.Fatalf("ReadBlobs = %q, %v", got, err)
 	}
 
