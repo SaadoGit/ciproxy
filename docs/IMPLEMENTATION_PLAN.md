@@ -2,7 +2,7 @@
 
 Companion to `DESIGN.md` (`§` and invariants `I1`–`I8` point there). Decisions behind it: `reconciliation.md`.
 Executor: one **orchestrator** (Opus 5.5, high) running work units in parallel sessions. One **watchdog** (Neon, high) guarding against drift.
-Pinned so M0 never waits: module `github.com/ciproxy/ciproxy`, license Apache-2.0, YAML `go.yaml.in/yaml/v3`, `go 1.24`.
+Pinned so M0 never waits: module `github.com/ciproxy/ciproxy`, license Apache-2.0, YAML `go.yaml.in/yaml/v3`, `go 1.26` (D6).
 
 ## 0. Roles
 

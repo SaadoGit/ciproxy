@@ -1,6 +1,6 @@
 # ciproxy — Agent & Contributor Rules
 
-`ciproxy` is a clean, open-source Go multi-provider CI router and control plane (Apache-2.0, `CGO_ENABLED=0`, Go 1.24+).
+`ciproxy` is a clean, open-source Go multi-provider CI router and control plane (Apache-2.0, `CGO_ENABLED=0`, Go 1.26+).
 
 ## Source of Truth
 - **Architecture & contracts:** `docs/DESIGN.md` (invariants `I1`–`I8`, schemas, SQLite DDL, `Provider` interface, wire protocol, trust zones, and v0.1 non-goals `§9`).

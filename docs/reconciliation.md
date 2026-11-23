@@ -13,6 +13,7 @@ Verdicts: **Accepted** (as proposed) · **Modified** (intent kept, mechanism cha
 | D3 | Verified vendor facts adopted, `⚠ verify` removed for them | §7.2 (`return_run_details` primary, run-name fallback), §7.3 (no cancel route, commit checked in `Poll`), §7.4 (body shape, cancel 200/208) |
 | D4 | Engineering call on `external` | Section 2 below |
 | D5 | M0 defaults pinned | `go.yaml.in/yaml/v3`, `Apache-2.0`, `github.com/ciproxy/ciproxy`; M0 no longer blocks on the owner |
+| D6 | Minimum Go raised from 1.24 to 1.26 (orchestrator, at M0) | Every `modernc.org/sqlite` release since v1.48 (April 2026) and current `golang.org/x/sys` declare `go 1.25`/`1.26`, and Go 1.24 is past end of support. Keeping 1.24 would pin year-old drivers that `govulncheck` (M4) would flag. `go.mod` says `go 1.26`; CI uses the latest 1.26 and 1.27 patch releases. |
 
 Facts not on the coordinator's verified list keep a `⚠ verify` tag in §7 (billing multipliers, the two list endpoints used by `Reconcile`, Codemagic log and artifact field names).
 
