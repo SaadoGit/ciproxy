@@ -114,7 +114,7 @@ func TestParseInstall(t *testing.T) {
 		{"source@release/v0.1", stubs.Install{Mode: stubs.InstallSource, Rev: "release/v0.1"}},
 	} {
 		got, err := stubs.ParseInstall(tc.in)
-		if err != nil || got != tc.want || got.String() != tc.in {
+		if err != nil || !reflect.DeepEqual(got, tc.want) || got.String() != tc.in {
 			t.Errorf("ParseInstall(%q) = %+v, %v (String %q)", tc.in, got, err, got.String())
 		}
 	}

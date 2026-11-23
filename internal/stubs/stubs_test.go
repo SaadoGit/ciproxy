@@ -1,7 +1,9 @@
 package stubs_test
 
 import (
+	"crypto/sha256"
 	"flag"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -38,7 +40,28 @@ func installs(t *testing.T) map[string]stubs.Install {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return map[string]stubs.Install{"source": src, "release": {Mode: stubs.InstallRelease}}
+	return map[string]stubs.Install{"source": src, "release": releaseInstall(t, "v0.1.0")}
+}
+
+// fakeSums is the SHA256SUMS of a release that was never built: each checksum
+// is the SHA-256 of the archive's own name, so it is fixed and obviously not a
+// real archive's.
+func fakeSums(tag string) string {
+	var b strings.Builder
+	for _, p := range stubs.ReleasePlatforms() {
+		name := stubs.ArchiveName(tag, p)
+		fmt.Fprintf(&b, "%x  %s\n", sha256.Sum256([]byte(name)), name)
+	}
+	return b.String()
+}
+
+func releaseInstall(t *testing.T, tag string) stubs.Install {
+	t.Helper()
+	in, err := stubs.ParseReleaseSums(tag, []byte(fakeSums(tag)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return in
 }
 
 func TestInit_GoldenStubs(t *testing.T) {
@@ -252,5 +275,95 @@ func TestStub_RefusesUnsafeNames(t *testing.T) {
 	}
 	if _, err := stubs.GitHub(fixtureManifest(t), stubs.Install{}); err == nil {
 		t.Error("no install mode accepted")
+	}
+}
+
+func TestStub_ReleaseInstallPinsEveryPlatform(t *testing.T) {
+	in := releaseInstall(t, "v0.1.0")
+	data, err := stubs.GitHub(fixtureManifest(t), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range stubs.ReleasePlatforms() {
+		name := stubs.ArchiveName("v0.1.0", p)
+		want := fmt.Sprintf("platform=%s; want=%x ;;", p, sha256.Sum256([]byte(name)))
+		if !strings.Contains(string(data), want) {
+			t.Errorf("stub lacks %q", want)
+		}
+	}
+	if want := stubs.ReleaseBaseURL + "v0.1.0/ciproxy_0.1.0_${platform}.tar.gz"; !strings.Contains(string(data), want) {
+		t.Errorf("stub does not download %s", want)
+	}
+	if strings.Contains(string(data), strings.Repeat("0", 64)) {
+		t.Error("a placeholder checksum is in the stub")
+	}
+
+	// A release install that pins nothing, or something unsafe, never reaches a file.
+	broken := map[string]stubs.Install{
+		"no version":     {Mode: stubs.InstallRelease, Sums: in.Sums},
+		"no sums":        {Mode: stubs.InstallRelease, Version: "v0.1.0"},
+		"dev version":    {Mode: stubs.InstallRelease, Version: "dev", Sums: in.Sums},
+		"unsafe version": {Mode: stubs.InstallRelease, Version: "v0.1.0$(id)", Sums: in.Sums},
+		"short sum":      {Mode: stubs.InstallRelease, Version: "v0.1.0", Sums: map[string]string{"linux_amd64": "abc"}},
+	}
+	for name, bad := range broken {
+		for vendor, gen := range map[string]func(*manifest.Manifest, stubs.Install) ([]byte, error){"github": stubs.GitHub, "codemagic": stubs.Codemagic} {
+			if _, err := gen(fixtureManifest(t), bad); err == nil {
+				t.Errorf("%s/%s: accepted", vendor, name)
+			}
+		}
+	}
+	missing := maps.Clone(in.Sums)
+	delete(missing, "windows_amd64")
+	if _, err := stubs.GitHub(fixtureManifest(t), stubs.Install{Mode: stubs.InstallRelease, Version: "v0.1.0", Sums: missing}); err == nil || !strings.Contains(err.Error(), "ciproxy_0.1.0_windows_amd64.tar.gz") {
+		t.Errorf("missing platform: %v", err)
+	}
+}
+
+func TestParseReleaseSums(t *testing.T) {
+	good := fakeSums("v1.2.3-rc.1")
+	t.Run("accepts text mode, binary mode, extra files, CRLF and blank lines", func(t *testing.T) {
+		lines := strings.Split(strings.TrimSpace(good), "\n")
+		lines[1] = strings.Replace(lines[1], "  ", " *", 1)
+		text := strings.Join(lines, "\r\n") + "\r\n\n" + strings.Repeat("a", 64) + "  other.txt\n"
+		in, err := stubs.ParseReleaseSums("v1.2.3-rc.1", []byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if in.Version != "v1.2.3-rc.1" || len(in.Sums) != 5 || in.Sums["linux_arm64"] != fmt.Sprintf("%x", sha256.Sum256([]byte("ciproxy_1.2.3-rc.1_linux_arm64.tar.gz"))) {
+			t.Errorf("got %+v", in)
+		}
+	})
+	dupe := good + strings.Repeat("b", 64) + "  ciproxy_1.2.3-rc.1_linux_amd64.tar.gz\n"
+	for name, c := range map[string]struct{ tag, text, want string }{
+		"missing platform": {"v1.2.3-rc.1", strings.Join(strings.Split(good, "\n")[:4], "\n"), "ciproxy_1.2.3-rc.1_windows_amd64.tar.gz"},
+		"another version":  {"v1.2.4", good, "ciproxy_1.2.4_"},
+		"empty":            {"v1.2.3-rc.1", "", "lists no checksum"},
+		"bad checksum":     {"v1.2.3-rc.1", "XYZ  ciproxy_1.2.3-rc.1_linux_amd64.tar.gz\n", "line 1"},
+		"upper case":       {"v1.2.3-rc.1", strings.ToUpper(strings.Repeat("a", 64)) + "  ciproxy_1.2.3-rc.1_linux_amd64.tar.gz\n", "line 1"},
+		"no file name":     {"v1.2.3-rc.1", strings.Repeat("a", 64) + "\n", "line 1"},
+		"conflicting dupe": {"v1.2.3-rc.1", dupe, "twice"},
+		"dev":              {"dev", good, "not a release tag"},
+	} {
+		if _, err := stubs.ParseReleaseSums(c.tag, []byte(c.text)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want an error mentioning %q", name, err, c.want)
+		}
+	}
+}
+
+func TestReleaseNaming(t *testing.T) {
+	if got := stubs.ReleasePlatforms(); !slices.Equal(got, []string{"linux_amd64", "linux_arm64", "darwin_amd64", "darwin_arm64", "windows_amd64"}) {
+		t.Errorf("platforms %v: DESIGN §1 lists five targets", got)
+	}
+	if got := stubs.ArchiveName("v0.1.0", "windows_amd64"); got != "ciproxy_0.1.0_windows_amd64.tar.gz" {
+		t.Errorf("archive %q", got)
+	}
+	if stubs.BinaryName("windows_amd64") != "ciproxy.exe" || stubs.BinaryName("linux_arm64") != "ciproxy" {
+		t.Error("binary names")
+	}
+	for tag, ok := range map[string]bool{"v0.1.0": true, "v10.20.30-rc.1": true, "v0.1.0-test": true, "dev": false, "0.1.0": false, "v1.2": false, "v01.2.3": false, "v1.2.3-": false, "v1.2.3;x": false, "v1.2.3-a/b": false, "": false} {
+		if stubs.ValidReleaseTag(tag) != ok {
+			t.Errorf("ValidReleaseTag(%q) = %v", tag, !ok)
+		}
 	}
 }
