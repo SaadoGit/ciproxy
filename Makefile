@@ -14,7 +14,7 @@ check:
 	scripts/check-hygiene.sh && go run ./cmd/ciproxy version
 
 gate: check
-	go test -tags e2e ./test/e2e ./test/security -count=1
+	go test -tags e2e ./test/e2e $(addprefix ./,$(wildcard test/security)) -count=1
 
 build:
 	CGO_ENABLED=0 go build -trimpath -o bin/ciproxy ./cmd/ciproxy
