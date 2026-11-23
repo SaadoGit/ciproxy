@@ -90,6 +90,11 @@ func serveHub(cfg *config.Config, home string, tokens []string, stdout, stderr i
 	logf := func(format string, a ...any) { fmt.Fprintf(stderr, format+"\n", a...) }
 	// Every hub-held credential (client tokens, provider and worker tokens,
 	// remote tokens) is scrubbed from every log and stored error text (§6.3).
+	// Secrets are resolved once at start (a value under 6 bytes or a missing
+	// one fails here, not when the first job that declares it is leased).
+	if err := cfg.ValidateSecrets(); err != nil {
+		return err
+	}
 	creds, err := registry.Credentials(cfg)
 	if err != nil {
 		return err

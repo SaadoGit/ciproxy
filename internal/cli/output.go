@@ -255,7 +255,13 @@ func printProviders(w io.Writer, ps []wire.ProviderStatus, detail bool) {
 		}
 		extra := p.LastError
 		if p.Worker != nil {
-			extra = strings.TrimSpace(fmt.Sprintf("worker %s/%s seen %s %s", p.Worker.Caps.OS, p.Worker.Caps.Arch, stamp(p.Worker.LastSeenAt), extra))
+			// A worker over its load thresholds stops accepting and runs stay
+			// queued: say so here, not only in --json.
+			load := "accepting"
+			if !p.Worker.Load.Accepting {
+				load = fmt.Sprintf("NOT accepting (cpu %.2f, mem free %d MB)", p.Worker.Load.CPU, p.Worker.Load.MemFreeMB)
+			}
+			extra = strings.TrimSpace(fmt.Sprintf("worker %s/%s %s seen %s %s", p.Worker.Caps.OS, p.Worker.Caps.Arch, load, stamp(p.Worker.LastSeenAt), extra))
 		}
 		fmt.Fprintf(tw, "  %s\t%s\t%s\tprio %d\t%s\tlive %d\t%s\t%s\n", p.ID, p.Type, p.Trust, p.Priority, health, p.LiveAttempts, quota, extra)
 	}

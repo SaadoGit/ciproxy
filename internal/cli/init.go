@@ -21,12 +21,12 @@ import (
 // `.ciproxy.yaml` skeleton into the current repository; with --local it writes
 // the config home of a loopback hub with one worker on this machine, using
 // freshly generated tokens that are never printed (DESIGN §1).
-// --stub and --install arrive in M3.
+// --stub writes hosted CI stubs (init_stubs.go).
 func Init(args []string, stdout, stderr io.Writer) int {
 	set := flag.NewFlagSet("init", flag.ContinueOnError)
 	set.SetOutput(stderr)
-	stub := set.String("stub", "", "hosted CI stubs to write (arrives in M3)")
-	install := set.String("install", "", "how the hosted stub gets ciproxy (arrives in M3)")
+	stub := set.String("stub", "", "hosted CI stubs to write: github-actions,codemagic")
+	install := set.String("install", "", "how the hosted stub gets ciproxy: release (the default for a release build) or source@REV")
 	local := set.Bool("local", false, "write a loopback hub, one worker and a client block into the config home")
 	force := set.Bool("force", false, "overwrite an existing .ciproxy.yaml")
 	pos, code, ok := parseFlags(set, args)
@@ -57,7 +57,7 @@ var nonName = regexp.MustCompile(`[^a-z0-9]+`)
 // skeleton is the manifest `init` writes: one job that runs anywhere, which
 // the author replaces. project is [a-z0-9-]+.
 func skeleton(project string) string {
-	return fmt.Sprintf(`# ciproxy manifest: see docs/DESIGN.md section 2.1 for every field.
+	return fmt.Sprintf(`# ciproxy manifest: see docs/manifest.md for every field.
 version: 1
 project: %s
 jobs:
