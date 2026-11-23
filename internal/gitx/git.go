@@ -1,6 +1,7 @@
 // Package gitx moves source between machines as git bundles and reads commits
-// the hub and the workers need (DESIGN §4.5, §5.3). It shells out to git (>= 2.30)
-// and imports nothing from internal/: it is a leaf.
+// the hub and the workers need (DESIGN §4.5, §5.3). It shells out to git (>= 2.30).
+// From internal/ it imports only contain, itself a leaf, to run the git
+// commands that talk to a remote as a process tree it can kill whole.
 package gitx
 
 import (
