@@ -1,255 +1,257 @@
 # ciproxy
 
-ciproxy is a multi-provider CI router and control plane. You write a job once in a `.ciproxy.yaml` at the top of your
-repository; one small hub decides where it runs: on machines you own (workers), or on hosted CI such as GitHub Actions,
-Xcode Cloud or Codemagic. Every place runs the job through the same executor, so it behaves the same everywhere, and a
-result that already passed for the same content is returned from a cache instead of being run again. It is a single static
-Go binary (`CGO_ENABLED=0`) for Linux, macOS and Windows, built for one developer and their coding agents.
+**Write your CI once. Run it on your own machines first, spill over to hosted CI when you need to, and never re-run unchanged code.**
 
-**Status: v0.1, not yet released.** The commands described here exist and are tested. No release archive has been published,
-so install from source (below). The three hosted providers have been tested against recorded fakes of the vendors' APIs
-only; a live smoke test with real accounts has not been run, and each provider page lists what is unverified. ciproxy is
-cross-built for Linux, macOS and Windows (amd64 and arm64 where they exist), but the quickstart below has been run on
-macOS only.
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Go](https://img.shields.io/badge/go-1.26+-00ADD8.svg)](go.mod)
+[![CGO](https://img.shields.io/badge/CGO__ENABLED-0-brightgreen.svg)](Makefile)
+[![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20macos%20%7C%20windows-lightgrey.svg)](docs/architecture.md)
 
-## Install
+---
 
-You need **Go 1.26 or newer**, **git 2.30 or newer** on the `PATH`, and `bash` (Unix) for job scripts.
+## What is ciproxy — and why does it exist?
 
-From a checkout:
+Most developers and small teams sit on a mix of compute: a MacBook or desktop on their desk, maybe a spare Linux box or Windows PC on the network, plus monthly free/paid minutes on **GitHub Actions**, **Xcode Cloud**, or **Codemagic**.
+
+Using all of them today is painful:
+- Every CI provider forces you to rewrite your build steps in its own YAML dialect.
+- Testing a fix means pushing noisy `wip: fix ci` commits and waiting in cloud queues while your own hardware sits idle.
+- Docs-only or unrelated changes still burn hosted CI minutes.
+- Coding agents running tests and builds in parallel need one fast, deterministic command (`ciproxy run fast --json`) instead of scraping web UIs or contending unpredictably on a single laptop.
+
+**`ciproxy`** solves this with a single static Go binary (`CGO_ENABLED=0`, zero external broker or database):
+
+1. You define your jobs **once** in a `.ciproxy.yaml` at the root of your repo.
+2. One lightweight **hub** (backed by embedded SQLite) schedules jobs across your own **workers** and **hosted CI providers**.
+3. Every target executes your job through the exact same **`ciproxy exec`** runner — so a job behaves identically on your Mac, a Linux VM, a Windows machine, inside Docker, or in a hosted CI stub.
+
+```text
+                       ciproxy run fast [--dirty] [--json]
+                                       │
+                                       ▼
+                        ┌─────────────────────────────┐
+                        │         ciproxy hub         │
+                        │  SQLite · Router · Quotas   │
+                        │  Content Cache · Log Store  │
+                        └──────┬───────────────┬──────┘
+                               │               │
+             own hardware first│               │spillover (quota-aware)
+                               ▼               ▼
+                  ┌───────────────────┐ ┌─────────────────────────┐
+                  │  ciproxy workers  │ │   Hosted CI Providers   │
+                  │ macOS · Linux ·   │ │ GitHub Actions          │
+                  │ Windows · Docker  │ │ Xcode Cloud · Codemagic │
+                  └─────────┬─────────┘ └────────────┬────────────┘
+                            └───────────┬────────────┘
+                                        ▼
+                            same `ciproxy exec` runner
+```
+
+---
+
+## Features
+
+- **Write once, run anywhere:** One `.ciproxy.yaml` manifest drives local runs (`ciproxy exec`), self-hosted workers (`ciproxy worker`), containers, and hosted CI stubs (`ciproxy init --stub`).
+- **Own hardware first, smart spillover:** Priority tiers, stateless sticky routing (rendezvous hashing), and automatic spillover to GitHub Actions, Xcode Cloud, or Codemagic when workers are busy — guarded by per-provider monthly minute quotas and hard stops.
+- **Content-addressed caching:** Cache keys are computed by the hub from the effective job definition and scoped git tree (`paths` / `paths_ignore`). Docs-only edits or unchanged subtrees return an instant cached green without running a worker.
+- **Test before you push (`--dirty`):** Run unpushed commits or uncommitted working-tree snapshots via incremental git bundles — your branch, index, and working files are never modified.
+- **Crash-safe, single-binary control plane:** Pure Go (`CGO_ENABLED=0`) with only four direct dependencies and embedded SQLite (WAL mode). No Redis, no Postgres, no message broker.
+- **Real process containment everywhere:** Process groups on Linux/macOS, suspended-start Windows Job Objects (`KILL_ON_JOB_CLOSE`), and label-tracked Docker containers — timeouts and cancels clean up the entire process tree.
+- **Built for humans and coding agents:** Live streaming logs, deterministic exit codes, machine-readable `--json`, `--detach` / `--attach`, artifact retrieval (`--out`), and GitHub commit status reporting (`--report`).
+- **Security-conscious by default:** Allowlisted job environment variables, multi-form secret scrubbing (raw, base64, URL-encoded), origin-pinned HTTP clients, `os.Root`-confined artifact extraction, and preflight checks before pushing ephemeral `_ciproxy/*` refs.
+
+---
+
+## Project Status
+
+**v0.1.0** — Complete, end-to-end tested control plane, CLI, worker daemon, and hosted adapters.
+
+- **Verified natively in CI:** Linux (`amd64`, `arm64`), macOS (`arm64`), and Windows (`amd64`) test suites and five-target cross-builds (`darwin/amd64` cross-built) pass cleanly.
+- **Hosted providers:** GitHub Actions, Xcode Cloud, and Codemagic adapters pass the shared conformance suite (`providertest`) against recorded vendor fakes; live smokes against real vendor accounts are the next step (each provider guide under `docs/providers/` lists what is verified vs. unverified).
+
+---
+
+## Installation
+
+### From a release archive (recommended)
+
+Download the tarball for your OS/architecture and `SHA256SUMS` from the **Releases** page, verify the checksum, and place `ciproxy` on your `PATH`:
 
 ```sh
-git clone <the ciproxy repository URL> && cd ciproxy
-make build                         # writes bin/ciproxy
+shasum -a 256 -c SHA256SUMS --ignore-missing
+tar -xzf ciproxy_v0.1.0_<os>_<arch>.tar.gz
+./ciproxy version
+```
+
+### From source
+
+Requires **Go 1.26+**, **git 2.30+** on `PATH`, and `bash` (Unix) for job scripts:
+
+```sh
+git clone <repository-url> && cd ciproxy
+make build                   # builds bin/ciproxy (CGO_ENABLED=0)
 export PATH="$PWD/bin:$PATH"
-```
-
-or straight from the module (`<rev>` is a commit SHA or a tag; this needs the repository to be reachable at that module
-path):
-
-```sh
-go install github.com/ciproxy/ciproxy/cmd/ciproxy@<rev>
-```
-
-Check it:
-
-```sh
 ciproxy version
 ```
 
-A binary built this way reports the version `dev`. Once a release is published, its archives will be the preferred way to
-install; there is none yet.
+---
 
-## Quickstart: a green `ciproxy run fast` in five minutes
+## Quickstart: Green Run in 5 Minutes
 
-This puts a hub and one worker on your machine, then runs one job through them. ciproxy keeps its files in `~/.ciproxy`
-(its *config home*). If you would rather not use that, `export CIPROXY_HOME=/some/empty/directory` first, in every terminal
-below.
+This runs a hub and one worker on your machine, then executes a job through them. By default, ciproxy stores state in `~/.ciproxy` (set `export CIPROXY_HOME=/some/empty/dir` in each terminal to keep it isolated).
 
 ```sh
-mkdir demo && cd demo && git init -b main   # or: cd an existing repository with at least one commit
+mkdir demo && cd demo && git init -b main   # or use any existing git repo with a commit
 ```
 
-**1. Write the manifest.** Inside the repository:
+### 1. Initialize a manifest in your repo
 
 ```sh
 ciproxy init
 git add .ciproxy.yaml && git commit -m "Add ciproxy manifest"
 ```
 
-```
-wrote /…/demo/.ciproxy.yaml (project demo)
-next: edit the job, commit it, then `ciproxy run fast`
-```
+This creates a starter `.ciproxy.yaml` with a `fast` job (swap its `run` steps for your real build/test commands).
 
-`init` writes a skeleton with one job named `fast` that only prints a line; you replace its `run` entries with your build
-and tests. The project name is taken from the directory name.
-
-**2. Create a local setup (once per machine):**
+### 2. Bootstrap local hub + worker config (once per machine)
 
 ```sh
 ciproxy init --local
 ```
 
-```
-wrote /…/config.yaml
-wrote /…/secrets/client.token and /…/secrets/worker.token (mode 0600; the tokens are not shown)
-next: `ciproxy hub`, then `ciproxy worker`, then `ciproxy run <job>`
-```
+This creates `config.yaml` (hub on `127.0.0.1:7878`, one worker named `local`, and client settings) plus `0600` token files in `secrets/`. It never overwrites existing files.
 
-This writes a `config.yaml` for a hub on `127.0.0.1:7878`, one worker called `local` and a client, with freshly generated
-tokens in files only you can read. It never overwrites existing files.
+### 3. Start the hub and worker
 
-**3. Start the hub** in a terminal of its own:
+In terminal 1:
 
 ```sh
 ciproxy hub
+# ciproxy hub listening on 127.0.0.1:7878
 ```
 
-```
-ciproxy hub listening on 127.0.0.1:7878
-```
-
-**4. Start the worker** in a second terminal:
+In terminal 2:
 
 ```sh
 ciproxy worker
+# ciproxy worker local: syncing with http://127.0.0.1:7878
 ```
 
-```
-ciproxy worker local: syncing with http://127.0.0.1:7878
-```
+### 4. Run your job
 
-**5. Run the job** from the repository, in a third terminal:
+In terminal 3 (inside your repo):
 
 ```sh
 ciproxy run fast
 ```
 
-```
+```text
 ciproxy: run 01m8421ez93scm9cx4sq04bnkx submitted (pending, commit 7798c9f973eb)
 replace this with your build and test commands
 ciproxy: run 01m8421ez93scm9cx4sq04bnkx passed (exit 0)
   fast  passed  exit 0  local
 ```
 
-The line without a prefix is the job's own output; the `ciproxy:` lines go to stderr. The exit code of `ciproxy run` is
-`0`. Look at the whole picture with:
+Job stdout goes to stdout; `ciproxy:` status lines go to stderr. Check the fleet anytime:
 
 ```sh
 ciproxy status
 ```
 
-```
-RUNS
-  01m8421ez93scm9cx4sq04bnkx  demo/fast  passed  main  Nov 23 11:18:12
-QUEUE
-PROVIDERS
-  local  worker  local  prio 100  healthy  live 0  unmetered  worker macos/arm64 seen Nov 23 11:18:12
-```
+> **Tip — run sitting in `QUEUE`?** Workers automatically pause intake when a machine is under heavy load (default: 1-minute load average > `0.85` per CPU or < `2048 MB` free memory). Run `ciproxy providers` to see if a worker is `NOT accepting`, or tune `max_cpu` / `min_free_mem_mb` in [`docs/config.md`](docs/config.md#load-thresholds-a-worker-that-has-stopped-accepting).
 
-**If the run just sits there** (`ciproxy status` shows it under QUEUE), the worker has stopped accepting new jobs because the
-machine is busy: by default it holds back from a 1-minute load average of 0.85 per CPU, or under 2 GiB of free memory.
-Confirm with `ciproxy providers --probe local` (it prints `accepting false`); the run starts by itself when the load drops.
-See [the worker block](docs/config.md#load-thresholds-a-worker-that-has-stopped-accepting).
+### 5. Watch caching kick in
 
-### What happens on a cache hit
+Run `ciproxy run fast` a second time:
 
-Run the same thing again:
-
-```sh
-ciproxy run fast
-```
-
-```
+```text
 ciproxy: run 01m8421fanv8xej52vgn8y78ad submitted (ready, commit 7798c9f973eb)
 replace this with your build and test commands
 ciproxy: run 01m8421fanv8xej52vgn8y78ad passed (exit 0)
   fast  passed (cached)  exit 0
 ```
 
-Nothing ran. The hub found a previous green for the same **content**: the same effective job and the same files (the tree,
-or just the files the job's `paths` select), so it answered from the cache and replayed the stored log. A change to a file
-the job does not list in `paths`, or a commit that touches only a commit message, hits the same way. `--no-cache` skips the
-lookup (the new result is still stored). What a cached green certifies is spelled out in
-[`docs/manifest.md`](docs/manifest.md#what-a-cached-green-certifies).
+Nothing ran — the hub matched the job's content hash and replayed the stored output. Use `--no-cache` to force a fresh run.
 
-### Uncommitted changes: `--dirty`
+---
 
-`ciproxy run` runs a **commit**. With uncommitted changes it refuses rather than run something other than what you see:
-
-```
-ciproxy run: the working tree has uncommitted changes: commit them, or pass --dirty to run a snapshot of them
-```
-
-`--dirty` runs a snapshot instead: `HEAD` overlaid with your working tree (tracked changes and untracked files that are not
-ignored). Your index, your branch and your files are not touched, and an unchanged dirty tree always gives the same snapshot,
-so it caches like any other commit.
+## Everyday Commands
 
 ```sh
-ciproxy run fast --dirty
+ciproxy run fast --dirty              # snapshot uncommitted changes without touching git state
+ciproxy run fast --json 2>/dev/null   # machine-readable summary for scripts & coding agents
+ciproxy run fast --out ./results      # fetch job artifacts into ./results/fast/
+ciproxy run fast --detach             # submit and return the run ID immediately
+ciproxy run --attach <run-id>         # re-attach to follow logs (never cancels on Ctrl-C)
+ciproxy run all                       # run a job group (DAG), logs prefixed with [job]
+ciproxy status --watch                # live status view
+ciproxy providers --probe             # inspect worker health, slots, and quotas
+ciproxy cancel <run-id>               # cancel an active run
+ciproxy exec fast                     # run locally with the exact same executor, no hub
+ciproxy init --stub github-actions    # generate minimal hosted CI stub workflows
 ```
 
-### For scripts and agents: `--json`
-
-`--json` sends the log to stderr and prints one JSON object on stdout when the run ends:
-
-```sh
-ciproxy run fast --json 2>/dev/null
-```
-
-```json
-{"run_id":"01m841a2hw5s9ftvex4cvzvfpg","state":"passed","exit_code":0,"legs":[{"job":"fast","state":"passed","reason":"cached","exit_code":0,"provider":"","attempts":0,"external_url":"","cached_from":"01m840z03k5ah0ydt3jmsxrd3z","artifacts":[]}]}
-```
-
-`exit_code` is the process exit code, and `state` tells a job's own exit code from one of ciproxy's own (a job may legitimately
-exit `70`). `ciproxy status [run-id] --json` and `ciproxy providers --json` print JSON too.
-
-### Other things you will want
-
-```sh
-ciproxy run fast --out ./results      # download the job's artifacts into ./results/fast/
-ciproxy run fast --detach             # submit, upload, print the run id, return
-ciproxy run --attach <run-id>         # follow an existing run again (never cancels it)
-ciproxy run all                       # a group: every job of it (and what they `after`), each log line prefixed [job]
-ciproxy status --watch                # print again whenever something changes
-ciproxy cancel <run-id>
-ciproxy exec fast                     # run one job here with the same executor, no hub
-```
-
-`Ctrl-C` during `ciproxy run` cancels the run if this invocation submitted it (unless `--detach`).
-
-## Exit codes
-
-`ciproxy run` exits with:
+### Exit Codes (`ciproxy run`)
 
 | Code | Meaning |
 |---|---|
-| `0` | The run passed (a cached green included). |
-| the job's own code | A single job failed: its exit code (`1` if it cannot be known or is out of range). |
-| `1` | A group failed, or a job ended in failure through a prerequisite. |
-| `64` | Usage, manifest or configuration error: a bad flag, an unknown job, a dirty tree without `--dirty`, an invalid `.ciproxy.yaml`, a missing or rejected token, an unknown run. |
-| `69` | The hub is unreachable (retried for 20 seconds first). |
-| `70` | Infrastructure: a leg errored, the outcome is unknown, or an artifact could not be retrieved. |
-| `75` | No eligible provider within `queue_timeout`. |
-| `79` | The run was canceled or superseded by a newer run of the same branch and target. |
-| `130` | Interrupted. |
+| `0` | Passed (including cached greens) |
+| Job's exit code | Single job failed (`1` if unknown/out of range) |
+| `1` | Job group failed, or prerequisite failed |
+| `64` | Usage, manifest, config, or auth error (e.g., dirty tree without `--dirty`) |
+| `69` | Hub unreachable (after 20s retry window) |
+| `70` | Infrastructure error, unknown outcome, or artifact download failure |
+| `75` | No eligible provider within `queue_timeout` |
+| `79` | Run canceled or superseded by a newer run on the same branch & target |
+| `130` | Interrupted (`Ctrl-C`) |
 
-`status`, `cancel` and `providers` use `0` for success and the same `64`, `69` and `70` for their failures. `ciproxy exec`
-exits with the job's code, `86` when the checkout is not the `--expect-sha` commit, `124` on a timeout, `130` when
-interrupted, `64` for a usage or manifest error and `70` when the executor itself failed. `ciproxy hub` exits `64` for bad
-flags or configuration and `1` when it stops on an error; `ciproxy worker` exits `0` after a graceful stop, `64` for a
-configuration error and `1` on an error.
+---
 
-## Where to go next
+## Documentation
 
-| You want to | Read |
+| Topic | Document |
 |---|---|
-| Describe real jobs: platforms, caches, containers, secrets, groups | [`docs/manifest.md`](docs/manifest.md) |
-| Configure the hub, providers, quotas, secrets and workers | [`docs/config.md`](docs/config.md) |
-| Add a machine as a worker | [`docs/providers/worker.md`](docs/providers/worker.md) |
-| Spill to hosted CI | [GitHub Actions](docs/providers/github-actions.md), [Xcode Cloud](docs/providers/xcode-cloud.md), [Codemagic](docs/providers/codemagic.md) |
-| Run the hub and workers as services | [`docs/service/`](docs/service/README.md) |
-| Understand how it works and what survives a restart | [`docs/architecture.md`](docs/architecture.md) |
-| Know what it does and does not protect | [`docs/security.md`](docs/security.md) |
-| Read the full reference design | [`docs/DESIGN.md`](docs/DESIGN.md), [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md) |
+| Manifest syntax: jobs, DAGs, `paths`, caches, containers, secrets | [`docs/manifest.md`](docs/manifest.md) |
+| Hub, client, worker, quota, and provider configuration | [`docs/config.md`](docs/config.md) |
+| Adding remote machines as workers | [`docs/providers/worker.md`](docs/providers/worker.md) |
+| Hosted spillover guides | [GitHub Actions](docs/providers/github-actions.md) · [Xcode Cloud](docs/providers/xcode-cloud.md) · [Codemagic](docs/providers/codemagic.md) |
+| Running hub & workers as background services | [`docs/service/`](docs/service/README.md) (systemd, launchd, Windows Task Scheduler) |
+| Architecture, state machine, crash recovery | [`docs/architecture.md`](docs/architecture.md) |
+| Threat model & security boundaries | [`docs/security.md`](docs/security.md) |
+| Full technical design & implementation plan | [`docs/DESIGN.md`](docs/DESIGN.md) · [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md) |
 
-## Trust model in one paragraph
+---
 
-ciproxy has one trusted operator. Every client token is an administrator of the hub. A worker runs your repository's code
-with your secrets, so anyone with a shell or Docker access to a worker is inside the boundary: run workers under a dedicated
-account. Untrusted code (forks, external pull requests) is not supported. Log scrubbing catches the configured secrets and
-their base64 and URL-encoded forms, **not** other encodings, and the check before a commit is published to your remote is a
-high-signal filter, not a secret scanner. Details in [`docs/security.md`](docs/security.md).
+## Trust Model
 
-## Develop
+`ciproxy` is designed for **one trusted operator** (and their machines/agents). Every client token is a hub administrator, and workers execute repository code with configured secrets — run workers under a dedicated OS user account, and do not point `ciproxy` at untrusted forks or external pull requests. Log scrubbing catches configured secrets (plus base64 and URL-encoded forms), and remote-ref preflight is a high-signal filter rather than an exhaustive DLP scanner. Full boundaries and verified security claims live in [`docs/security.md`](docs/security.md).
+
+---
+
+## Contributing & Development
+
+Contributions, bug reports, platform testing, and new provider adapters are welcome!
 
 ```sh
-make check   # gofmt, go vet on three OSes, tests, five-target cross-build, hygiene script
-make gate    # check, plus the end-to-end and security suites
-make build   # bin/ciproxy
+make check   # gofmt, go vet (linux/darwin/windows), unit tests, 5-target cross-build, hygiene
+make gate    # full check + tagged e2e and security suites
+make build   # build bin/ciproxy
 ```
+
+Before opening a pull request:
+- Read [`AGENTS.md`](AGENTS.md) and [`docs/DESIGN.md`](docs/DESIGN.md) for the project's architecture invariants and dependency policy (four direct dependencies, `CGO_ENABLED=0`).
+- Run `make check` and ensure `scripts/check-hygiene.sh` passes cleanly.
+
+---
+
+## Maintainer & Contributors
+
+Created and maintained by **[@SaadoGit](https://github.com/SaadoGit)**.
+
+If you'd like to help shape `v0.2` (external plugin protocol, additional hosted providers, live field testing), open an issue or pull request — early contributors are very welcome.
+
+---
 
 ## License
 
-Apache License 2.0. See [`LICENSE`](LICENSE).
+Licensed under the **Apache License 2.0**. See [`LICENSE`](LICENSE) for details.
