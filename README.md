@@ -14,8 +14,7 @@ make check   # gofmt, go vet on three OSes, tests, five-target cross-build, hygi
 make build   # bin/ciproxy
 ```
 
-Requires Go 1.26 or newer. `make check` also runs `scripts/check-hygiene.sh` and builds `internal/store`, which land
-with the next milestone-0 units.
+Requires Go 1.26 or newer.
 
 ## Documents
 
