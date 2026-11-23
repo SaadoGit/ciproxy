@@ -192,14 +192,15 @@ func TestStatus_RestartPostsNothingTwiceThatItMarked(t *testing.T) {
 		t.Fatalf("run: %s", run.State)
 	}
 	s.until("a reported", 5*time.Second, func() bool { return s.last("ciproxy/a") == "success" })
+	s.until("only b remains pending", 5*time.Second, func() bool {
+		ps, err := s.db.PendingStatuses(context.Background())
+		return err == nil && len(ps) == 1 && ps[0].Leg.Job == "b"
+	})
 	s.until("b tried and refused", 5*time.Second, func() bool {
 		s.gh.mu.Lock()
 		defer s.gh.mu.Unlock()
 		return s.gh.tried["ciproxy/b"] > 0
 	})
-	if ps, err := s.db.PendingStatuses(context.Background()); err != nil || len(ps) != 1 || ps[0].Leg.Job != "b" {
-		t.Fatalf("pending after the failure: %+v, %v", ps, err)
-	}
 	if got := s.gh.posted("ciproxy/b"); len(got) != 0 {
 		t.Fatalf("b recorded despite the 500: %+v", got)
 	}
