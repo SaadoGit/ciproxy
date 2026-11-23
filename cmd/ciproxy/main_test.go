@@ -7,23 +7,7 @@ import (
 )
 
 func TestRun(t *testing.T) {
-	stubs := []string{"worker"}
-	for _, cmd := range stubs {
-		t.Run(cmd, func(t *testing.T) {
-			var out, errb bytes.Buffer
-			if got := run([]string{cmd}, &out, &errb); got != 64 {
-				t.Fatalf("exit = %d, want 64", got)
-			}
-			if want := "ciproxy " + cmd + ": not implemented"; !strings.Contains(errb.String(), want) {
-				t.Fatalf("stderr = %q, want it to contain %q", errb.String(), want)
-			}
-			if out.Len() != 0 {
-				t.Fatalf("stdout = %q, want empty", out.String())
-			}
-		})
-	}
-
-	for _, cmd := range []string{"hub", "run", "cancel", "status", "providers", "init", "exec"} {
+	for _, cmd := range []string{"hub", "worker", "run", "cancel", "status", "providers", "init", "exec"} {
 		t.Run(cmd+" is wired", func(t *testing.T) {
 			var out, errb bytes.Buffer
 			// A bad flag fails in flag parsing, before any config, file or hub is touched.
