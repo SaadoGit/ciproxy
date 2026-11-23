@@ -245,6 +245,11 @@ func (p *problems) projects(m map[string]Project, ids map[string]string) {
 		if pr.Remote.URL == "" && (pr.Remote.Token != "" || pr.Remote.EphemeralRefs) {
 			p.add("%s.remote.url: required when the remote is configured", f)
 		}
+		if u, err := url.Parse(pr.Remote.URL); pr.Remote.URL != "" && err != nil {
+			p.add("%s.remote.url: not a URL", f) // the parse error would echo the value
+		} else if pr.Remote.URL != "" && u.User != nil {
+			p.add("%s.remote.url: must not carry credentials; the token goes in remote.token (I8)", f)
+		}
 		if cs := pr.CommitStatus.Provider; cs != "" {
 			if typ, ok := ids[cs]; !ok {
 				p.add("%s.commit_status.provider: %q is not a configured provider", f, cs)
