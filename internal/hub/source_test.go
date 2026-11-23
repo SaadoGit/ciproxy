@@ -1,0 +1,444 @@
+package hub
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/ciproxy/ciproxy/internal/config"
+	"github.com/ciproxy/ciproxy/internal/gitx"
+	"github.com/ciproxy/ciproxy/internal/manifest"
+	"github.com/ciproxy/ciproxy/internal/provider"
+	"github.com/ciproxy/ciproxy/internal/provider/mock"
+	"github.com/ciproxy/ciproxy/internal/wire"
+)
+
+const pathsManifest = `version: 1
+project: example-app
+jobs:
+  fast:
+    paths: ["src/**"]
+    run: ["make test"]
+`
+
+// The hub computes the cache key from the commit it pinned and the manifest
+// it read from that commit; a client cannot send either (I4).
+func TestSubmit_HashComputedFromPinnedCommitOnly(t *testing.T) {
+	h := newHarness(t)
+	gha := h.hosted("gha", 50, linux)
+	h.start()
+	c1 := h.commit(map[string]string{".ciproxy.yaml": pathsManifest, "src/main.go": "package main"})
+
+	body := `{"submission_id":"s","project":"example-app","commit":"` + c1 + `","branch":"main","target":"fast","input_hash":"00"}`
+	if resp := h.do("POST", "/v1/runs", strings.NewReader(body)); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("a submit carrying a hash: %d, want 400", resp.StatusCode)
+	}
+
+	r1 := h.submit(c1, "fast", "main")
+	h.finished(r1)
+	m, err := manifest.Parse([]byte(pathsManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs, _ := m.Expand("fast")
+	scoped, err := gitx.TreeHash(context.Background(), h.repo, c1, jobs[0].Paths, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := manifest.InputHash("example-app", "fast", manifest.JobHash(jobs[0]), scoped)
+	d, _ := h.db.GetRun(context.Background(), r1)
+	if d.Legs[0].InputHash != want || d.Run.TreeSHA == "" {
+		t.Fatalf("input hash %s, want %s", d.Legs[0].InputHash, want)
+	}
+
+	// A docs-only commit outside `paths` hits the first green.
+	c2 := h.commit(map[string]string{"README.md": "docs"})
+	r2 := h.submit(c2, "fast", "main")
+	expectLeg(t, h.leg(r2, "fast"), wire.LegPassed, wire.ReasonCached)
+	// A change the manifest's paths cover runs again.
+	r3 := h.submit(h.commit(map[string]string{"src/main.go": "package main // v2"}), "fast", "main")
+	if run := h.finished(r3); run.Legs[0].Reason == wire.ReasonCached || gha.Vendor().Builds() != 2 {
+		t.Fatalf("run 3 %s, builds %d", run.Legs[0].Reason, gha.Vendor().Builds())
+	}
+}
+
+func TestSource_NoLegBeforeReady(t *testing.T) {
+	h := newHarness(t)
+	gha := h.hosted("gha", 50, linux)
+	h.start()
+	c := h.commit(map[string]string{".ciproxy.yaml": fastManifest})
+	s := h.submitOnly(c, "fast", "main", wire.RunFlags{})
+	if s.Source != wire.SourcePending {
+		t.Fatalf("source %s for a commit the hub has never seen", s.Source)
+	}
+	h.clock.Advance(5 * time.Minute)
+	settle()
+	var st wire.Status
+	h.call("GET", "/v1/status", nil, &st)
+	if run := h.run(s.RunID); len(run.Legs) != 0 || len(st.Queue) != 0 || gha.Vendor().Builds() != 0 {
+		t.Fatalf("before the bundle: legs %d, queue %d, builds %d", len(run.Legs), len(st.Queue), gha.Vendor().Builds())
+	}
+
+	// A bundle of another commit is refused and changes nothing.
+	other := h.commit(map[string]string{"n": "other"})
+	if code := h.upload(s.RunID, other, nil); code != http.StatusUnprocessableEntity {
+		t.Fatalf("wrong commit: %d, want 422", code)
+	}
+	if run := h.run(s.RunID); run.SourceState != wire.SourcePending {
+		t.Fatalf("after a wrong bundle: %s", run.SourceState)
+	}
+	if code := h.upload(s.RunID, c, s.Have); code != http.StatusNoContent {
+		t.Fatalf("upload: %d", code)
+	}
+	if code := h.upload(s.RunID, c, s.Have); code != http.StatusNoContent {
+		t.Fatalf("repeated upload: %d, want 204", code)
+	}
+	if run := h.finished(s.RunID); run.State != wire.RunPassed || len(run.Legs) != 1 {
+		t.Fatalf("run %s with %d legs", run.State, len(run.Legs))
+	}
+}
+
+// A crash after the bundle was fetched and pinned, before MarkSourceReady,
+// loses nothing: the next start finds the commit and makes the run ready.
+func TestSource_CrashAfterFetchBeforeReady_Recovers(t *testing.T) {
+	h := newHarness(t)
+	h.hosted("gha", 50, linux)
+	h.start()
+	c := h.commit(map[string]string{".ciproxy.yaml": fastManifest})
+	s := h.submitOnly(c, "fast", "main", wire.RunFlags{})
+	h.stop()
+	ctx := context.Background()
+	b, err := gitx.CreateBundle(ctx, h.repo, c, nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if err := gitx.VerifyAndPin(ctx, filepath.Join(h.home, "repos", "example-app.git"), b.Path, s.RunID, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start()
+	if run := h.run(s.RunID); run.SourceState != wire.SourceReady || len(run.Legs) != 1 {
+		t.Fatalf("after restart: %s with %d legs", run.SourceState, len(run.Legs))
+	}
+	if run := h.finished(s.RunID); run.State != wire.RunPassed {
+		t.Fatalf("run: %s", run.State)
+	}
+}
+
+func TestSource_AbandonedUploadExpires(t *testing.T) {
+	h := newHarness(t)
+	h.hosted("gha", 50, linux)
+	h.start()
+	c := h.commit(map[string]string{".ciproxy.yaml": fastManifest})
+	s := h.submitOnly(c, "fast", "main", wire.RunFlags{})
+	settle()
+	h.clock.Advance(9*time.Minute + 59*time.Second)
+	settle()
+	if run := h.run(s.RunID); run.State != wire.RunActive {
+		t.Fatalf("before 10 minutes: %s", run.State)
+	}
+	h.clock.Advance(time.Second)
+	h.until("source timeout", 0, func() bool { return h.run(s.RunID).State == wire.RunErrored })
+	if run := h.run(s.RunID); run.SourceState != wire.SourceFailed || run.Error != wire.RunErrorSourceTimeout {
+		t.Fatalf("run: %s / %q", run.SourceState, run.Error)
+	}
+	if code := h.upload(s.RunID, c, s.Have); code != http.StatusConflict {
+		t.Fatalf("late upload: %d, want 409", code)
+	}
+	// A manifest error read from the commit errors the run (§5.3 step 3).
+	bad := h.commit(map[string]string{".ciproxy.yaml": "version: 1\nproject: example-app\njobs: {fast: {run: [x], bogus: 1}}\n"})
+	r := h.submit(bad, "fast", "main")
+	if run := h.run(r); run.State != wire.RunErrored || !strings.HasPrefix(run.Error, wire.RunErrorManifest) {
+		t.Fatalf("bad manifest: %s %q", run.State, run.Error)
+	}
+}
+
+// A cache entry expires with the shortest retention of what it serves: a job
+// with artifacts misses once its artifacts would be gone.
+func TestCache_MissWhenArtifactsExpired(t *testing.T) {
+	h := newHarness(t)
+	gha := h.hosted("gha", 50, linux)
+	gha.Vendor().SetDefault(mock.Script{Artifacts: []mock.File{{Name: "out/x", Data: []byte("x")}}})
+	h.start()
+	m := strings.Replace(fastManifest, "    run:", "    artifacts: [\"out/**\"]\n    run:", 1)
+	c := h.commit(map[string]string{".ciproxy.yaml": m})
+	r1 := h.submit(c, "fast", "main")
+	h.finished(r1)
+	r2 := h.submit(c, "fast", "main")
+	expectLeg(t, h.leg(r2, "fast"), wire.LegPassed, wire.ReasonCached)
+
+	h.clock.Advance(7*24*time.Hour + time.Minute) // retention.artifacts = 7d < cache 14d
+	r3 := h.submit(c, "fast", "main")
+	if run := h.finished(r3); run.Legs[0].Reason == wire.ReasonCached || gha.Vendor().Builds() != 2 {
+		t.Fatalf("after 7 days: %s, builds %d", run.Legs[0].Reason, gha.Vendor().Builds())
+	}
+}
+
+// A mapped provider's green certifies the remote workflow, not the manifest
+// job: it is cached only with `equivalent: true` (§4.5).
+func TestCache_MappedResultNotStoredUnlessEquivalent(t *testing.T) {
+	m := `version: 1
+project: example-app
+jobs:
+  ios:
+    requires: {os: macos, arch: arm64}
+    run: ["xcodebuild"]
+`
+	for _, equivalent := range []bool{false, true} {
+		t.Run("equivalent="+strconv.FormatBool(equivalent), func(t *testing.T) {
+			h := newHarness(t)
+			st := provider.Status{Platforms: []provider.Platform{{OS: "macos", Arch: "arm64"}}, Jobs: []string{"example-app/ios"}}
+			xcc := h.hosted("xcc", 50, st, func(c *config.Provider) {
+				c.Workflows = map[string]config.XcodeCloudFlow{"example-app/ios": {ID: "wf-1", Equivalent: equivalent}}
+			})
+			h.start()
+			c := h.commit(map[string]string{".ciproxy.yaml": m})
+			h.finished(h.submit(c, "ios", "main"))
+			r2 := h.submit(c, "ios", "main")
+			if run := h.finished(r2); (run.Legs[0].Reason == wire.ReasonCached) != equivalent {
+				t.Fatalf("second run: %s (%s)", run.State, run.Legs[0].Reason)
+			}
+			if want := map[bool]int{false: 2, true: 1}[equivalent]; xcc.Vendor().Builds() != want {
+				t.Fatalf("builds %d, want %d", xcc.Vendor().Builds(), want)
+			}
+		})
+	}
+}
+
+// A follow read with no bytes is held at most 25s (fake clock), answers with
+// none, and the client resumes at the same offset until the log arrives.
+func TestLog_FollowCapsAt25sAndResumes(t *testing.T) {
+	h := newHarness(t)
+	gha := h.hosted("gha", 50, linux)
+	gha.Vendor().SetDefault(mock.Script{Duration: 40 * time.Second, Log: []byte("line 1\nline 2\n")})
+	h.start()
+	r := h.submit(h.commit(map[string]string{".ciproxy.yaml": fastManifest}), "fast", "main")
+	h.until("running", 0, h.legState(r, "fast", wire.LegRunning))
+
+	type answer struct {
+		body string
+		hd   http.Header
+	}
+	offset, empties := 0, 0
+	for {
+		start := h.clock.Now()
+		done := make(chan answer, 1)
+		go func() {
+			resp := h.do("GET", "/v1/runs/"+r+"/legs/fast/log?follow=1&offset="+strconv.Itoa(offset), nil)
+			defer resp.Body.Close()
+			b, _ := io.ReadAll(resp.Body)
+			done <- answer{string(b), resp.Header}
+		}()
+		var a answer
+		h.until("a log answer", time.Second, func() bool {
+			select {
+			case a = <-done:
+				return true
+			default:
+				return false
+			}
+		})
+		held := h.clock.Now().Sub(start)
+		if next, _ := strconv.Atoi(a.hd.Get(wire.HeaderNextOffset)); a.body == "" {
+			if held < wire.MaxHold || held > wire.MaxHold+3*time.Second || next != offset || a.hd.Get(wire.HeaderComplete) != "false" {
+				t.Fatalf("empty answer after %v: next %d complete %s", held, next, a.hd.Get(wire.HeaderComplete))
+			}
+			empties++
+			continue
+		} else if a.body != "line 1\nline 2\n" || next != len(a.body) || a.hd.Get(wire.HeaderComplete) != "true" ||
+			a.hd.Get(wire.HeaderAttempt) != a.hd.Get(wire.HeaderLatestAttempt) || held > wire.MaxHold+3*time.Second {
+			t.Fatalf("log answer %q after %v, headers %v", a.body, held, a.hd)
+		}
+		break
+	}
+	if empties == 0 {
+		t.Fatal("no follow read was ever held: the test proved nothing")
+	}
+	// Bytes already there are answered at once.
+	if body, hd := h.log(r, "fast", "follow=1&offset=7"); body != "line 2\n" || hd.Get(wire.HeaderComplete) != "true" {
+		t.Fatalf("resume at 7: %q", body)
+	}
+}
+
+// resultFiles adds a ciproxy-result.json to the artifacts, as a stub would.
+type resultFiles struct {
+	*mock.Provider
+	result func(attempt string) *wire.Result
+}
+
+func (p *resultFiles) FetchArtifacts(ctx context.Context, hd provider.Handle, dir string) ([]provider.Artifact, error) {
+	arts, err := p.Provider.FetchArtifacts(ctx, hd, dir)
+	if err != nil {
+		return nil, err
+	}
+	var d struct {
+		AttemptID string `json:"attempt_id"`
+	}
+	_ = json.Unmarshal(hd.Data, &d)
+	if res := p.result(d.AttemptID); res != nil {
+		b, _ := json.Marshal(res)
+		if err := os.WriteFile(filepath.Join(dir, wire.ResultFile), b, 0o600); err != nil {
+			return nil, err
+		}
+	}
+	return arts, nil
+}
+
+// For stub-based providers the result file refines the vendor phase (§3.2);
+// a vendor building another commit is canceled, then source_mismatch (§3.1).
+func TestHub_ResultFileRefinesOutcome(t *testing.T) {
+	type tc struct {
+		name    string
+		script  mock.Script
+		result  func(h *harness, commit, attempt string) *wire.Result
+		state   wire.AttemptState
+		class   wire.ErrClass
+		exit    int
+		listed  int
+		attempt int // attempts of the leg: a non-transient retry excludes the only provider
+	}
+	ok := func(h *harness, commit, attempt string) *wire.Result {
+		return &wire.Result{V: 1, Attempt: attempt, Job: "fast", ExpectedSHA: commit, ObservedSHA: commit, Outcome: wire.OutcomePassed}
+	}
+	cases := []tc{
+		{name: "passed with its file", script: mock.Script{Artifacts: []mock.File{{Name: "a", Data: []byte("a")}}}, result: ok,
+			state: wire.AttemptPassed, listed: 1, attempt: 1},
+		{name: "script exits 86", script: mock.Script{Phase: provider.PhaseFailed, ExitCode: 86},
+			result: func(h *harness, c, a string) *wire.Result {
+				r := ok(h, c, a)
+				r.Outcome, r.ExitCode = wire.OutcomeFailed, 86
+				return r
+			}, state: wire.AttemptFailed, exit: 86, attempt: 1},
+		{name: "failed with no file", script: mock.Script{Phase: provider.PhaseFailed},
+			result: func(*harness, string, string) *wire.Result { return nil }, state: wire.AttemptInfraError, class: wire.ErrClassSetup, attempt: 1},
+		{name: "file names another attempt", result: func(h *harness, c, a string) *wire.Result { return ok(h, c, "someone-else") },
+			state: wire.AttemptInfraError, class: wire.ErrClassSourceMismatch, attempt: 1},
+		{name: "vendor builds another commit", script: mock.Script{Duration: time.Hour, ObservedCommit: strings.Repeat("e", 40)},
+			result: ok, state: wire.AttemptInfraError, class: wire.ErrClassSourceMismatch, attempt: 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			gha := h.hosted("gha", 50, linux)
+			var commit string
+			h.provs[0] = &resultFiles{Provider: mock.New(mock.Config{Info: provider.Info{ID: "gha", Type: "mock",
+				Trust: provider.TrustHostedCI, Priority: 50, Ref: provider.RefReachable, Logs: provider.LogAfter, ResultFile: true},
+				Status: linux, Vendor: gha.Vendor()}), result: func(a string) *wire.Result { return c.result(h, commit, a) }}
+			gha.Vendor().SetDefault(c.script)
+			h.start()
+			commit = h.commit(map[string]string{".ciproxy.yaml": fastManifest})
+			r := h.submit(commit, "fast", "main")
+			h.finished(r)
+			at := h.attempts(r)
+			if len(at) != c.attempt || at[0].State != c.state || at[0].ErrClass != c.class {
+				t.Fatalf("attempts %+v", at)
+			}
+			if c.exit != 0 && (at[0].ExitCode == nil || *at[0].ExitCode != c.exit) {
+				t.Fatalf("exit code %v, want %d", at[0].ExitCode, c.exit)
+			}
+			var arts artifactList
+			h.call("GET", "/v1/runs/"+r+"/legs/fast/artifacts", nil, &arts)
+			if len(arts.Artifacts) != c.listed {
+				t.Fatalf("listed %+v: the result file is not a user artifact", arts.Artifacts)
+			}
+			resp := h.do("GET", "/v1/runs/"+r+"/legs/fast/artifacts/"+wire.ResultFile, nil)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusNotFound {
+				t.Fatalf("result file download: %d", resp.StatusCode)
+			}
+		})
+	}
+}
+
+// Client routes need a client token, compared in constant time; /healthz
+// needs none; worker routes reach the worker handler, which authenticates
+// itself, and 404 without one.
+func TestAPI_AuthAndRoutes(t *testing.T) {
+	h := newHarness(t)
+	var hits atomic.Int32
+	h.worker = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); w.WriteHeader(http.StatusTeapot) })
+	h.hosted("gha", 50, linux, metered(100, 1, true))
+	h.start()
+	get := func(path, token string) int {
+		req, _ := http.NewRequest("GET", h.srv.URL+path, nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if s := get("/healthz", ""); s != http.StatusOK {
+		t.Fatalf("healthz: %d", s)
+	}
+	for _, tok := range []string{"", "test-token-1", testToken + "x"} {
+		if s := get("/v1/status", tok); s != http.StatusUnauthorized {
+			t.Fatalf("status with token %q: %d", tok, s)
+		}
+	}
+	if s := get("/v1/status", testToken); s != http.StatusOK {
+		t.Fatalf("status: %d", s)
+	}
+	resp, _ := http.Post(h.srv.URL+"/v1/worker/sync", "application/json", bytes.NewReader([]byte("{}")))
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusTeapot || hits.Load() != 1 {
+		t.Fatalf("worker sync: %d, handler hits %d", resp.StatusCode, hits.Load())
+	}
+	if s := get("/v1/leases/a1/bundle", ""); s != http.StatusTeapot || hits.Load() != 2 {
+		t.Fatalf("lease route: %d", s)
+	}
+
+	var ps wire.ProviderStatus
+	if s := h.call("POST", "/v1/providers/gha/usage", wire.UsageAdjust{UsedMin: 42}, &ps); s != http.StatusOK ||
+		ps.Quota == nil || ps.Quota.UsedMin != 42 || ps.Quota.LimitMin != 100 {
+		t.Fatalf("usage: %d %+v", s, ps.Quota)
+	}
+	if s := h.call("POST", "/v1/providers/gha/probe", nil, &ps); s != http.StatusOK || ps.LastProbeAt == 0 || len(ps.Platforms) != 1 {
+		t.Fatalf("probe: %d %+v", s, ps)
+	}
+	if s := h.call("POST", "/v1/providers/nope/probe", nil, nil); s != http.StatusNotFound {
+		t.Fatalf("unknown provider: %d", s)
+	}
+
+	h.stop()
+	h.worker = nil
+	h.start()
+	if s := get("/v1/leases/a1/bundle", ""); s != http.StatusNotFound {
+		t.Fatalf("lease route with no worker handler: %d", s)
+	}
+}
+
+// IDs are strictly increasing within the process, also inside one
+// millisecond, and after a seed from the database.
+func TestIDs_StrictlyIncreasing(t *testing.T) {
+	var g idGen
+	now := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
+	prev := ""
+	for i := 0; i < 2000; i++ {
+		id := g.next(now)
+		if len(id) != wire.IDLen || id <= prev {
+			t.Fatalf("id %d %q after %q", i, id, prev)
+		}
+		prev = id
+	}
+	high := "7" + strings.Repeat("z", 24) + "y"
+	g.seed(high)
+	if id := g.next(now); id != "7"+strings.Repeat("z", 25) {
+		t.Fatalf("after seed: %q", id)
+	}
+	if bump("0z") != "10" {
+		t.Fatalf("carry: %q", bump("0z"))
+	}
+}
