@@ -129,7 +129,10 @@ func (l testLogWriter) Write(p []byte) (int, error) {
 func startWorkerCmd(t *testing.T, hubURL string) {
 	t.Helper()
 	cfgHome := t.TempDir()
-	cfg := fmt.Sprintf("worker:\n  id: mac-1\n  hub: %q\n  token: \"env:CIPROXY_WORKER_TOKEN\"\n  slots: 1\n  work_dir: %q\n",
+	// The test runs a job end to end, not backpressure: max_cpu and
+	// min_free_mem_mb are set so a loaded or small host (a 3 GB Linux VM has
+	// less than the 2048 MB default free) still accepts the lease.
+	cfg := fmt.Sprintf("worker:\n  id: mac-1\n  hub: %q\n  token: \"env:CIPROXY_WORKER_TOKEN\"\n  slots: 1\n  work_dir: %q\n  max_cpu: 1.0\n  min_free_mem_mb: 1\n",
 		hubURL, filepath.Join(cfgHome, "work"))
 	path := filepath.Join(cfgHome, "config.yaml")
 	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
