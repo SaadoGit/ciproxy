@@ -756,6 +756,6 @@ One trusted operator. Every client token is an administrator of the hub; there i
 | R2 | The two `⚠ verify` list endpoints cannot isolate one build | Adapter returns `ErrUnsupported`; the attempt becomes `unknown`. Safe, at the price of operator attention. |
 | R3 | Xcode Cloud ref indexing exceeds 3 minutes | `ref_sync_timeout` is configuration; proven only by a live smoke. |
 | R4 | `setsid` escapes on Unix native jobs; Docker metadata shows env values | Declared boundary (§6.1); container mode and a dedicated account are the mitigations. |
-| R6 | An owned `_ciproxy/<run-id>` ref can be left on the remote, at the recorded commit, in two narrow races (a janitor pass racing a source task; a push left running across a hub crash landing after the janitor settled the row as `moved`) | Never a deletion of anything not owned (I7 holds); the leftover is visible and removable by the operator. |
 | R5 | A hub restart longer than 45s kills running worker jobs | Safe direction of I6. They retry under the normal rule. |
+| R6 | An owned `_ciproxy/<run-id>` ref can be left on the remote, at the recorded commit, in two narrow races (a janitor pass racing a source task; a push left running across a hub crash landing after the janitor settled the row as `moved`) | Never a deletion of anything not owned (I7 holds); the leftover is visible and removable by the operator. |
 | O1 | Module path and organization, release signing | Defaults pinned above; the owner may change them before the first public release. |
