@@ -70,6 +70,9 @@ func (h *Hub) submit(ctx context.Context, in wire.SubmitRequest) (wire.SubmitRes
 		return wire.SubmitResponse{}, errorf(http.StatusBadRequest, wire.CodeInvalid,
 			"submission_id, target, project ([a-z0-9-]+) and commit (full SHA) are required")
 	}
+	if h.cfg.Projects[in.Project].CommitStatus.Provider != "" {
+		in.Flags.Report = true // §7.2: commit_status reports every run, a stored fact of the run
+	}
 	defer h.lockProject(in.Project)()
 	run, created, err := h.db.SubmitRun(ctx, store.NewRun{ID: h.newID(), SubmissionID: in.SubmissionID,
 		Project: in.Project, Target: in.Target, Branch: in.Branch, CommitSHA: in.Commit, Flags: in.Flags, Now: h.clock.Now()})

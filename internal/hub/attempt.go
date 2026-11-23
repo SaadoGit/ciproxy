@@ -47,6 +47,7 @@ func (h *Hub) runAttempt(ctx context.Context, d store.AttemptDetail, fresh bool)
 	r := &runner{h: h, p: p, info: h.infos[d.Attempt.ProviderID], d: d, req: provider.DispatchRequest{
 		AttemptID: d.Attempt.ID, RunID: d.Run.ID, Project: d.Run.Project, Job: d.Leg.JobSpec,
 		Platform: provider.Platform{OS: os, Arch: arch}, Commit: d.Run.CommitSHA,
+		Ref:       dispatchRef(h.infos[d.Attempt.ProviderID].Ref, store.RemoteFactsOf(d.Run)),
 		CreatedAt: d.Attempt.CreatedAt, Timeout: jobTimeout(d.Leg.JobSpec),
 	}}
 	r.run(ctx, fresh)

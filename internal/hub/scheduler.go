@@ -119,9 +119,15 @@ func (h *Hub) pass(ctx context.Context, arms map[string]leaseArm) time.Time {
 		case router.Wait:
 			soon(dec.WakeAt)
 		case router.EnsureSource:
-			// Seam for M3 (§5.4, U3.1): ask a source task to publish this run
-			// for dec.ProviderID, then wait. In M1 sourceFor never reports
-			// Satisfiable, so this branch is not reached.
+			// A source task publishes the run for dec.ProviderID on its own
+			// goroutine (§5.4, remote.go); its commit wakes this loop. A run
+			// decided without IO is ranked again at once.
+			if run, ok := h.ensureSource(ld.Run, dec.ProviderID); ok {
+				ld.Run = run
+				if dec = h.rank(ctx, v, ld, now); dec.Action == router.Claim {
+					h.claim(ctx, v, ld, dec, now)
+				}
+			}
 		}
 	}
 	for _, p := range v.ps {
@@ -384,14 +390,10 @@ func (h *Hub) candidate(ctx context.Context, v *view, p *pview, ld store.LegDeta
 	return c, true
 }
 
-// sourceFor is the Source filter of §4.3. A bundle provider (RefNone) is
-// always satisfied: legs exist only once the hub pinned the commit (I4).
-// Seam for M3 (§5.4, U3.1): RefReachable, RefTip and RefOwnedTip are decided
-// from run.RemoteJSON (reachable, tip, owned, push_block). M1 has no remote
-// refs and no hosted adapter, so they count as satisfied here.
+// sourceFor is the Source filter of §4.3, decided from the provider's
+// RefNeed and run.RemoteJSON (remote.go).
 func sourceFor(info provider.Info, run store.Run) router.Source {
-	_ = run
-	return router.Satisfied
+	return sourceState(info.Ref, run)
 }
 
 // claim commits the decision and starts the attempt goroutine after the
