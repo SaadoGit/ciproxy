@@ -37,6 +37,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "hub":
 		return cli.Hub(args[1:], stdout, stderr)
+	case "run":
+		return cli.Run(args[1:], stdout, stderr)
+	case "cancel":
+		return cli.Cancel(args[1:], stdout, stderr)
+	case "status":
+		return cli.Status(args[1:], stdout, stderr)
+	case "providers":
+		return cli.Providers(args[1:], stdout, stderr)
+	case "init":
+		return cli.Init(args[1:], stdout, stderr)
 	default:
 		for _, c := range commands {
 			if c == cmd {

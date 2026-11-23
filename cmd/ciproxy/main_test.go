@@ -7,7 +7,7 @@ import (
 )
 
 func TestRun(t *testing.T) {
-	stubs := []string{"worker", "run", "exec", "status", "cancel", "providers", "init"}
+	stubs := []string{"worker", "exec"}
 	for _, cmd := range stubs {
 		t.Run(cmd, func(t *testing.T) {
 			var out, errb bytes.Buffer
@@ -23,16 +23,18 @@ func TestRun(t *testing.T) {
 		})
 	}
 
-	t.Run("hub is wired", func(t *testing.T) {
-		var out, errb bytes.Buffer
-		// A bad flag fails in flag parsing, before any config or file is read.
-		if got := run([]string{"hub", "--no-such-flag"}, &out, &errb); got != 64 {
-			t.Fatalf("exit = %d, want 64", got)
-		}
-		if strings.Contains(errb.String(), "not implemented") {
-			t.Fatalf("hub still a stub: %q", errb.String())
-		}
-	})
+	for _, cmd := range []string{"hub", "run", "cancel", "status", "providers", "init"} {
+		t.Run(cmd+" is wired", func(t *testing.T) {
+			var out, errb bytes.Buffer
+			// A bad flag fails in flag parsing, before any config, file or hub is touched.
+			if got := run([]string{cmd, "--no-such-flag"}, &out, &errb); got != 64 {
+				t.Fatalf("exit = %d, want 64", got)
+			}
+			if strings.Contains(errb.String(), "not implemented") {
+				t.Fatalf("%s still a stub: %q", cmd, errb.String())
+			}
+		})
+	}
 
 	t.Run("version", func(t *testing.T) {
 		var out, errb bytes.Buffer
