@@ -79,7 +79,7 @@ internal/gitx/                 treehash, bundle, snapshot, remote (fetch heads, 
 internal/scrub/  internal/secretscan/  internal/sysload/  internal/ghstatus/  internal/stubs/
 ```
 
-Import direction: `cli → hub | workerd → provider → store, fsstore, manifest, wire`. `router`, `quota`, `scrub`, `secretscan`, `sysload`, `contain`, `gitx` are leaves.
+Import direction: `cli → hub | workerd → provider → store, fsstore, manifest, wire`. `router`, `quota`, `scrub`, `secretscan`, `sysload`, `contain` are leaves; `gitx` imports only `contain` (remote git commands run as a contained process tree, so a timeout kills git's transport helper too).
 Direct modules: `modernc.org/sqlite`, `go.yaml.in/yaml/v3`, `github.com/bmatcuk/doublestar/v4`, `golang.org/x/sys`.
 
 In-memory state and its single owner (everything else is in SQLite or on disk, and all of this is rebuilt after a restart):
