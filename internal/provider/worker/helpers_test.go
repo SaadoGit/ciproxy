@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,6 +86,28 @@ type env struct {
 	// secretErr makes the resolver fail for that name.
 	secretErr map[string]bool
 	mu        sync.Mutex
+	// changes counts Options.Changed calls; logs captures Options.Log.
+	changes  atomic.Int64
+	onChange atomic.Pointer[func()] // optional: runs inside each Changed call
+	logs     syncBuffer
+}
+
+// syncBuffer is a bytes.Buffer the server's logger and the test share.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
 
 func newEnv(t *testing.T, hold time.Duration) *env {
@@ -119,6 +143,13 @@ func (e *env) options() Options {
 			Artifacts: config.Duration(7 * 24 * time.Hour), Cache: config.Duration(14 * 24 * time.Hour)},
 		Clock: e.clk.Now,
 		Hold:  e.hold,
+		Changed: func() {
+			e.changes.Add(1)
+			if f := e.onChange.Load(); f != nil {
+				(*f)()
+			}
+		},
+		Log: slog.New(slog.NewTextHandler(&e.logs, nil)),
 	}
 }
 
@@ -429,7 +460,8 @@ func (w *fakeWorker) postResult(lease string, res wire.Result) reply {
 
 func result(lease string, o wire.Outcome, exit int) wire.Result {
 	return wire.Result{V: wire.ResultVersion, Attempt: lease, Job: jobName, ExpectedSHA: commitSHA,
-		ObservedSHA: commitSHA, Outcome: o, ExitCode: exit, StartedAt: t0.Unix(), FinishedAt: t0.Unix()}
+		ObservedSHA: commitSHA, Outcome: o, ExitCode: exit, StartedAt: t0.Unix(), FinishedAt: t0.Unix(),
+		Artifacts: wire.ArtifactsComplete}
 }
 
 // acquire delivers the lease to the worker and acknowledges it, as a

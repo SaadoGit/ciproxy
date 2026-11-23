@@ -19,6 +19,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -51,9 +52,16 @@ type Options struct {
 	Retention config.Retention
 	// Clock is the hub's clock; nil is time.Now.
 	Clock func() time.Time
-	// Hold is how long a sync with nothing to send is held; zero is
-	// wire.SyncHold, and it never exceeds wire.MaxHold.
+	// Hold is how long a sync with nothing to send is held; zero or more
+	// than wire.SyncHold is wire.SyncHold.
 	Hold time.Duration
+	// Changed is called after every commit a request makes that can change
+	// a scheduling decision or a run view (the hub wakes its scheduler and
+	// its long-poll waiters). nil is a no-op.
+	Changed func()
+	// Log receives one line per 5xx answer: the route and an error class,
+	// never text a secret resolver produced. nil discards.
+	Log *slog.Logger
 }
 
 // Server serves the worker routes and backs every worker adapter.
@@ -86,10 +94,23 @@ func NewServer(opt Options) *Server {
 	if opt.Clock == nil {
 		opt.Clock = time.Now
 	}
-	if opt.Hold <= 0 {
+	// I6 margin: a held sync answers up to Hold after its receive time r1,
+	// and the lease it sends expires at r1 + LeaseExpiry. A newer sync
+	// received at r2 < r1 + Hold releases it, and the two replies can be
+	// computed in either order, so the worker may read the newer one and
+	// set its deadline to (send ≤ r2) + LeaseTTL while the lease expires at
+	// r1 + LeaseExpiry. That deadline precedes the expiry only while
+	// Hold < LeaseExpiry − LeaseTTL (60s − 45s = 15s): the hold is capped at
+	// SyncHold (10s), well under MaxHold.
+	if opt.Hold <= 0 || opt.Hold > wire.SyncHold {
 		opt.Hold = wire.SyncHold
 	}
-	opt.Hold = min(opt.Hold, wire.MaxHold)
+	if opt.Changed == nil {
+		opt.Changed = func() {}
+	}
+	if opt.Log == nil {
+		opt.Log = slog.New(slog.DiscardHandler)
+	}
 	s := &Server{opt: opt, held: map[string]*waiter{}}
 	for tok, id := range opt.Tokens {
 		if tok != "" {
@@ -112,6 +133,9 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) now() time.Time { return s.opt.Clock() }
+
+// changed tells the hub that a commit may have changed what it shows or decides.
+func (s *Server) changed() { s.opt.Changed() }
 
 // auth returns the provider ID of the request's worker token. Every
 // configured token is compared, in constant time, over its SHA-256 so that
@@ -197,9 +221,15 @@ func staleErr(w http.ResponseWriter, msg string) {
 	writeErr(w, http.StatusConflict, wire.CodeStale, msg)
 }
 
-// internal answers 500 with a fixed message: error text can come from a
-// secret resolver, and a reply body is not the place to find out.
-func internal(w http.ResponseWriter) {
+// fail answers 500 with a fixed message and logs the route and class. err is
+// logged when given; callers pass nil where the error could come from a
+// secret resolver, whose text never reaches a log.
+func (s *Server) fail(w http.ResponseWriter, r *http.Request, class string, err error) {
+	attrs := []any{"route", r.Pattern, "class", class}
+	if err != nil {
+		attrs = append(attrs, "err", err.Error())
+	}
+	s.opt.Log.Error("worker: request failed", attrs...)
 	writeErr(w, http.StatusInternalServerError, wire.CodeInternal, "internal error")
 }
 

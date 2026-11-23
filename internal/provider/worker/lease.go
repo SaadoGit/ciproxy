@@ -62,7 +62,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) (caller, bool
 		return caller{}, false
 	}
 	if err != nil {
-		internal(w)
+		s.fail(w, r, "store", err)
 		return caller{}, false
 	}
 	wk, err := s.opt.DB.GetWorker(ctx, pid)
@@ -71,7 +71,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) (caller, bool
 		return caller{}, false
 	}
 	if err != nil {
-		internal(w)
+		s.fail(w, r, "store", err)
 		return caller{}, false
 	}
 	return caller{pid: pid, epoch: epoch, d: d}, true
@@ -93,18 +93,18 @@ func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
 	}
 	repo := c.d.Run.Project + ".git"
 	if !filepath.IsLocal(repo) || filepath.Base(repo) != repo {
-		internal(w)
+		s.fail(w, r, "project name is not a plain repository name", nil)
 		return
 	}
 	path, err := gitx.LeaseBundle(r.Context(), filepath.Join(s.opt.ReposDir, repo), c.d.Run.ID, have)
 	if err != nil {
-		internal(w)
+		s.fail(w, r, "bundle", err)
 		return
 	}
 	defer os.Remove(path)
 	f, err := os.Open(path)
 	if err != nil {
-		internal(w)
+		s.fail(w, r, "bundle", err)
 		return
 	}
 	defer f.Close()
@@ -144,7 +144,7 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	red, err := s.redactor(c.d)
 	if err != nil {
-		internal(w)
+		s.fail(w, r, "secret resolution failed", nil)
 		return
 	}
 
@@ -153,7 +153,7 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	ack, status, err := s.appendLog(r.Context(), c, at, chunk, complete, red)
 	switch {
 	case err != nil:
-		internal(w)
+		s.fail(w, r, "log", err)
 	case status == http.StatusOK:
 		writeJSON(w, http.StatusOK, wire.LogAck{RawOffset: ack})
 	case status == http.StatusConflict && ack >= 0:
@@ -200,12 +200,14 @@ func (s *Server) appendLog(ctx context.Context, c caller, at int64, chunk []byte
 	if err != nil {
 		return 0, 0, err
 	}
+	s.changed()
 	return res.NewRawOffset, http.StatusOK, nil
 }
 
 // redactor is the hub's log sink filter for one attempt: the hub-held
 // credentials and the job's own secrets again (§5.5, §6.3). The secrets are
-// resolved for this call only.
+// resolved for this call only, once per log post; a resolver with costly
+// refs (cmd:) is the caller's to cache.
 func (s *Server) redactor(d store.AttemptDetail) (*scrub.Redactor, error) {
 	values := append([]string{}, s.opt.Redact...)
 	for _, n := range d.Leg.JobSpec.Secrets {
@@ -237,14 +239,56 @@ func (s *Server) handleArtifact(w http.ResponseWriter, r *http.Request) {
 	_, err := s.opt.Files.PutArtifact(c.d.Attempt.ID, rel, r.Body)
 	switch {
 	case err == nil:
-		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, fsstore.ErrUnsafePath), errors.Is(err, fsstore.ErrBadID):
 		writeErr(w, http.StatusBadRequest, wire.CodeInvalid, "artifact path must be a clean relative path")
+		return
 	case errors.Is(err, fsstore.ErrTooLarge), errors.Is(err, fsstore.ErrTooMany):
 		writeErr(w, http.StatusRequestEntityTooLarge, wire.CodeTooLarge, err.Error())
+		return
 	default:
-		internal(w)
+		s.fail(w, r, "artifact", err)
+		return
 	}
+	// The upload may have outlasted the lease: a result (or an expiry)
+	// finalized the attempt while the body streamed. A file written after
+	// the attempt is final must not join its artifacts, so it is removed.
+	d, err := s.opt.DB.GetAttempt(r.Context(), c.d.Attempt.ID)
+	if err != nil {
+		s.fail(w, r, "store", err)
+		return
+	}
+	if !c.holds(d.Attempt) {
+		if err := s.removeArtifact(c.d.Attempt.ID, rel); err != nil {
+			s.fail(w, r, "artifact", err)
+			return
+		}
+		staleErr(w, "lease ended during the upload")
+		return
+	}
+	s.changed()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// errDiscard aborts a write on purpose.
+var errDiscard = errors.New("worker: upload discarded")
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, errDiscard }
+
+// removeArtifact deletes one uploaded file. fsstore has no single-file
+// removal; it does remove the file of any PutArtifact that fails, so a put of
+// the same name whose body fails at once removes it, through the same
+// os.Root confinement as every other artifact write.
+func (s *Server) removeArtifact(attempt, rel string) error {
+	_, err := s.opt.Files.PutArtifact(attempt, rel, failingReader{})
+	if errors.Is(err, errDiscard) {
+		return nil
+	}
+	if err == nil {
+		return errors.New("worker: an artifact removal wrote a file")
+	}
+	return err
 }
 
 // handleResult is POST /v1/leases/{id}/result: the typed result of §3.2. It
@@ -266,32 +310,34 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, wire.CodeInvalid, "unknown result version or outcome")
 		return
 	}
-	ctx := r.Context()
 	if c.epoch == 0 || !c.holds(c.d.Attempt) {
-		s.fenceResult(ctx, w, c, res)
+		s.fenceResult(w, r, c, res)
 		return
 	}
 
-	held, err := s.closeLog(ctx, c)
+	d, held, err := s.closeLog(r.Context(), c)
 	if err != nil {
-		internal(w)
+		s.fail(w, r, "log", err)
 		return
 	}
 	if !held {
-		s.refetchAndFence(ctx, w, c, res)
+		s.refetchAndFence(w, r, c, res)
 		return
 	}
 
+	// The outcome is mapped from the snapshot closeLog read, so a cancel
+	// requested since authorization is seen.
 	now := s.now()
-	err = s.opt.DB.FinalizeAttempt(ctx, s.finalizeFor(c.d, res, now))
+	err = s.opt.DB.FinalizeAttempt(r.Context(), s.finalizeFor(d, res, now))
 	if errors.Is(err, store.ErrStale) {
-		s.refetchAndFence(ctx, w, c, res)
+		s.refetchAndFence(w, r, c, res)
 		return
 	}
 	if err != nil {
-		internal(w)
+		s.fail(w, r, "store", err)
 		return
 	}
+	s.changed()
 	writeJSON(w, http.StatusOK, struct{}{})
 }
 
@@ -312,7 +358,7 @@ func (s *Server) authorizeResult(w http.ResponseWriter, r *http.Request) (caller
 		return caller{}, false
 	}
 	if err != nil {
-		internal(w)
+		s.fail(w, r, "store", err)
 		return caller{}, false
 	}
 	epoch, err := strconv.ParseInt(r.Header.Get(wire.HeaderSession), 10, 64)
@@ -321,7 +367,7 @@ func (s *Server) authorizeResult(w http.ResponseWriter, r *http.Request) (caller
 	}
 	wk, err := s.opt.DB.GetWorker(ctx, pid)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		internal(w)
+		s.fail(w, r, "store", err)
 		return caller{}, false
 	}
 	c := caller{pid: pid, epoch: epoch, d: d}
@@ -332,49 +378,50 @@ func (s *Server) authorizeResult(w http.ResponseWriter, r *http.Request) (caller
 }
 
 // closeLog sets log_complete at the committed cursor (§5.5: the result POST
-// closes the log). The hub keeps no redactor between posts, so there is no
-// tail to flush here: bytes it withheld as a possible secret prefix arrive
-// with the worker's complete=1 log post, and a worker that skipped it loses
-// that tail, never more. No byte is fed, so no secret needs resolving and a
-// failing resolver cannot block the result. held is false when the caller's
-// session no longer holds the lease.
-func (s *Server) closeLog(ctx context.Context, c caller) (held bool, err error) {
+// closes the log) and returns the attempt as read under logMu. The hub keeps
+// no redactor between posts, so there is no tail to flush here: bytes it
+// withheld as a possible secret prefix arrive with the worker's complete=1
+// log post, and a worker that skipped it loses that tail, never more. No byte
+// is fed, so no secret needs resolving and a failing resolver cannot block
+// the result. held is false when the caller's session no longer holds the
+// lease.
+func (s *Server) closeLog(ctx context.Context, c caller) (store.AttemptDetail, bool, error) {
 	s.logMu.Lock()
 	defer s.logMu.Unlock()
 	d, err := s.opt.DB.GetAttempt(ctx, c.d.Attempt.ID)
 	if err != nil {
-		return false, err
+		return d, false, err
 	}
 	if !c.holds(d.Attempt) {
-		return false, nil
+		return d, false, nil
 	}
 	if d.Attempt.LogComplete {
-		return true, nil
+		return d, true, nil
 	}
 	passThrough, err := scrub.New()
 	if err != nil {
-		return false, err
+		return d, false, err
 	}
 	_, status, err := s.appendLog(ctx, c, d.Attempt.RawInputOffset, nil, true, passThrough)
-	return status == http.StatusOK, err
+	return d, status == http.StatusOK, err
 }
 
 // refetchAndFence re-reads the attempt after a guard failed and answers as
 // fenceResult does.
-func (s *Server) refetchAndFence(ctx context.Context, w http.ResponseWriter, c caller, res wire.Result) {
-	d, err := s.opt.DB.GetAttempt(ctx, c.d.Attempt.ID)
+func (s *Server) refetchAndFence(w http.ResponseWriter, r *http.Request, c caller, res wire.Result) {
+	d, err := s.opt.DB.GetAttempt(r.Context(), c.d.Attempt.ID)
 	if err != nil {
-		internal(w)
+		s.fail(w, r, "store", err)
 		return
 	}
 	c.d = d
-	s.fenceResult(ctx, w, c, res)
+	s.fenceResult(w, r, c, res)
 }
 
 // fenceResult answers a result for an attempt the caller's session does not
 // hold live: 200 when this session already finalized it (a lost reply), else
 // 409, recording the stale result on a lost attempt.
-func (s *Server) fenceResult(ctx context.Context, w http.ResponseWriter, c caller, res wire.Result) {
+func (s *Server) fenceResult(w http.ResponseWriter, r *http.Request, c caller, res wire.Result) {
 	a := c.d.Attempt
 	if c.epoch != 0 && !a.Live() && a.SessionEpoch == c.epoch && a.State != wire.AttemptLost {
 		writeJSON(w, http.StatusOK, struct{}{})
@@ -382,9 +429,13 @@ func (s *Server) fenceResult(ctx context.Context, w http.ResponseWriter, c calle
 	}
 	if !a.Live() {
 		msg := fmt.Sprintf("stale result rejected: outcome %s, exit code %d", res.Outcome, res.ExitCode)
-		if err := s.opt.DB.RecordStaleResult(ctx, a.ID, msg, s.now()); err != nil && !errors.Is(err, store.ErrStale) {
-			internal(w)
+		err := s.opt.DB.RecordStaleResult(r.Context(), a.ID, msg, s.now())
+		if err != nil && !errors.Is(err, store.ErrStale) {
+			s.fail(w, r, "store", err)
 			return
+		}
+		if err == nil {
+			s.changed()
 		}
 	}
 	staleErr(w, "lease is not live for this session")
@@ -409,12 +460,16 @@ func knownOutcome(o wire.Outcome) bool {
 //     job because the hub asked (the §3.2 "canceled" row; the store ends a
 //     live leg failed with reason timeout for the timeout backstop).
 //
-// Workers are unmetered: nothing is billed. Every artifact was uploaded
-// before the result, so artifacts are complete.
+// Workers are unmetered: nothing is billed. Artifacts are complete only when
+// the worker says every upload was accepted; anything else is incomplete,
+// which makes the attempt uncacheable (§3.1 step 5).
 func (s *Server) finalizeFor(d store.AttemptDetail, res wire.Result, now time.Time) store.Finalize {
 	a, commit := d.Attempt, d.Run.CommitSHA
-	f := store.Finalize{AttemptID: a.ID, ArtifactsState: wire.ArtifactsComplete, CacheAllowed: true,
+	f := store.Finalize{AttemptID: a.ID, ArtifactsState: wire.ArtifactsIncomplete, CacheAllowed: true,
 		CacheExpiresAt: s.cacheExpiry(d, now), Now: now}
+	if res.Artifacts == wire.ArtifactsComplete { // absent or unknown: never cacheable by omission
+		f.ArtifactsState = wire.ArtifactsComplete
+	}
 	if res.StartedAt > 0 {
 		f.StartedAt = clampTime(time.Unix(res.StartedAt, 0), a.CreatedAt, now)
 	}
@@ -435,7 +490,7 @@ func (s *Server) finalizeFor(d store.AttemptDetail, res wire.Result, now time.Ti
 		}
 		f.State, f.ExitCode = wire.AttemptFailed, &code
 		if res.Outcome == wire.OutcomeTimeout {
-			f.ErrMsg = "timeout"
+			f.ErrMsg = detailTimeout
 		}
 		if !a.CancelRequestedAt.IsZero() {
 			f.State = wire.AttemptCanceled

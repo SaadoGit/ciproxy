@@ -48,7 +48,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusBadRequest, wire.CodeInvalid, "hello without a boot ID")
 				return
 			}
-			internal(w)
+			s.fail(w, r, "store", err)
 			return
 		}
 		epoch = wk.SessionEpoch
@@ -63,15 +63,18 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			internal(w)
+			s.fail(w, r, "store", err)
 			return
 		}
 		epoch = req.Session
 	}
 
 	unknown, err := s.renew(ctx, pid, epoch, req.Leases, receive)
+	// The session, the worker's load and capacity, and any renewal or start
+	// have committed by now, error or not.
+	s.changed()
 	if err != nil {
-		internal(w)
+		s.fail(w, r, "store", err)
 		return
 	}
 
@@ -84,6 +87,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 	}
 	timer := time.NewTimer(s.opt.Hold)
 	defer timer.Stop()
+	woken := false
 	for last := req.Session == 0; ; {
 		reply, err := s.reply(ctx, pid, epoch, receive, unknown)
 		if errors.Is(err, errSession) {
@@ -91,15 +95,17 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			internal(w)
+			s.fail(w, r, "store", err)
 			return
 		}
-		if last || len(reply.Assign)+len(reply.Cancel)+len(reply.Unknown) > 0 {
+		empty := len(reply.Assign)+len(reply.Cancel)+len(reply.Unknown) == 0
+		if last || (woken && !empty) || news(reply, req.Leases) {
 			writeJSON(w, http.StatusOK, reply)
 			return
 		}
 		select {
 		case <-held.wake:
+			woken = true
 		case <-held.release:
 			last = true
 		case <-timer.C:
@@ -108,6 +114,24 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// news reports whether a reply tells the worker something it may not know
+// yet. Cancels for leases this request listed are held like an empty reply:
+// a worker stopping a job keeps listing it until it is gone, and answering
+// each such sync at once would make it loop. They still go out on a wake (a
+// claim, or the runner's Cancel call after the cancel commits) and at the
+// end of the hold, so a cancel the worker missed waits at most one hold.
+func news(reply wire.SyncResponse, listed []wire.LeaseReport) bool {
+	if len(reply.Assign)+len(reply.Unknown) > 0 {
+		return true
+	}
+	for _, id := range reply.Cancel {
+		if !slices.ContainsFunc(listed, func(l wire.LeaseReport) bool { return l.ID == id }) {
+			return true
+		}
+	}
+	return false
 }
 
 // staleSession answers 409 with the stored boot ID, so a worker that sent a
@@ -209,6 +233,9 @@ func (s *Server) send(ctx context.Context, pid string, epoch int64, d store.Atte
 		if err != nil && !errors.Is(err, store.ErrStale) {
 			return wire.Assignment{}, false, err
 		}
+		if err == nil {
+			s.changed()
+		}
 		return wire.Assignment{}, false, nil
 	}
 	f := store.LeaseFence{AttemptID: a.ID, ProviderID: pid, Epoch: epoch}
@@ -219,6 +246,7 @@ func (s *Server) send(ctx context.Context, pid string, epoch int64, d store.Atte
 	if err != nil {
 		return wire.Assignment{}, false, err
 	}
+	s.changed()
 	return wire.Assignment{
 		LeaseID:  a.ID,
 		Project:  d.Run.Project,

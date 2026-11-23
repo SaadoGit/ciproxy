@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -93,7 +94,7 @@ func TestSync_AssignAckRenewExpire(t *testing.T) {
 }
 
 func TestSync_OneHeldPerSession(t *testing.T) {
-	e := newEnv(t, 20*time.Second) // only a release, a wake or a hello ends a hold here
+	e := newEnv(t, wire.SyncHold) // only a release, a wake or a hello ends a hold within the 5s waits
 	w := e.worker(tokA, t0)
 	w.hello()
 
@@ -318,12 +319,12 @@ func TestLease_HubExpiryNeverPrecedesWorkerDeadline(t *testing.T) {
 	})
 
 	t.Run("DeliveredInHeldReply", func(t *testing.T) {
-		e := newEnv(t, 20*time.Second)
+		e := newEnv(t, wire.SyncHold)
 		w := e.worker(tokA, t0)
 		w.hello()
 		var prev *waiter
 		for i, d := range delays {
-			for j, held := range []time.Duration{0, 5 * time.Second, 19 * time.Second} {
+			for j, held := range []time.Duration{0, 5 * time.Second, wire.SyncHold - time.Second} {
 				run := "h" + string(rune('a'+i)) + string(rune('a'+j))
 				send := sendAt(e, e.clk.Now().Add(time.Minute), 999*time.Millisecond, d)
 				pending := w.syncAsync(w.session)
@@ -342,6 +343,80 @@ func TestLease_HubExpiryNeverPrecedesWorkerDeadline(t *testing.T) {
 				// replay and is held again.
 				wantStatus(t, w.postResult("a-"+run, result("a-"+run, wire.OutcomePassed, 0)), http.StatusOK, "result")
 			}
+		}
+	})
+
+	// The reviewer's race: sync1 is held from r1; sync2, received at
+	// r2 = r1 + hold − ε, releases it, and the two replies are computed in
+	// either order around a claim. Whichever reply the worker reads, its
+	// deadline (that sync's send time + lease_ttl_s) precedes the final
+	// lease_expires_at, also when the older reply's SendLease runs last and
+	// moves the expiry back to r1 + 60s. This holds because the server
+	// clamps the hold to wire.SyncHold, below the 15s margin; it does not
+	// rely on SendLease never lowering the expiry.
+	t.Run("ReleasedReplyRace", func(t *testing.T) {
+		const eps = time.Millisecond
+		e := newEnv(t, 20*time.Second) // asks for more than the margin allows
+		if e.srv.opt.Hold != wire.SyncHold {
+			t.Fatalf("hold = %v, want it clamped to %v", e.srv.opt.Hold, wire.SyncHold)
+		}
+		hold := e.srv.opt.Hold
+		w := e.worker(tokA, t0)
+		w.hello()
+		ctx := context.Background()
+
+		// Both computation orders, driven directly so the order is certain.
+		for i, olderLast := range []bool{true, false} {
+			run := "order" + string(rune('a'+i))
+			r1 := e.clk.Now().Add(time.Minute)
+			r2 := r1.Add(hold - eps)
+			e.clk.Set(r1)
+			id := e.lease(run, provA) // claimed while sync1 is held
+			e.clk.Set(r2)
+			first, second := r2, r1
+			if !olderLast {
+				first, second = r1, r2
+			}
+			repA, err := e.srv.reply(ctx, provA, w.session, first, nil)
+			ok(t, err)
+			repB, err := e.srv.reply(ctx, provA, w.session, second, nil)
+			ok(t, err)
+			for _, rr := range []struct {
+				send time.Time
+				rep  wire.SyncResponse
+			}{{first, repA}, {second, repB}} {
+				if len(rr.rep.Assign) != 1 {
+					t.Fatalf("order %d: reply without the lease: %+v", i, rr.rep)
+				}
+				check(t, e, id, rr.send, rr.rep)
+			}
+			// Ended by a result: an acknowledging sync would be held.
+			wantStatus(t, w.postResult(id, result(id, wire.OutcomePassed, 0)), http.StatusOK, "result")
+		}
+
+		// The same race over HTTP, in whatever order the handlers run.
+		var prev *waiter
+		for i := range 10 {
+			run := "http" + string(rune('a'+i))
+			r1 := e.clk.Now().Add(time.Minute)
+			e.clk.Set(r1)
+			sync1 := w.syncAsync(w.session)
+			prev = e.heldWaiter(provA, prev)
+			id := e.lease(run, provA) // no Dispatch: sync1 stays held
+			r2 := r1.Add(hold - eps)
+			e.clk.Set(r2)
+			sync2 := w.syncAsync(w.session)
+			rep1 := decodeSync(t, await(t, sync1, "released sync"))
+			rep2 := decodeSync(t, await(t, sync2, "newer sync"))
+			for _, rr := range []struct {
+				send time.Time
+				rep  wire.SyncResponse
+			}{{r1, rep1}, {r2, rep2}} {
+				if slices.ContainsFunc(rr.rep.Assign, func(a wire.Assignment) bool { return a.LeaseID == id }) {
+					check(t, e, id, rr.send, rr.rep)
+				}
+			}
+			wantStatus(t, w.postResult(id, result(id, wire.OutcomePassed, 0)), http.StatusOK, "result")
 		}
 	})
 
@@ -414,5 +489,99 @@ func TestHub_RestartReconcilesRunningAndUnknownLeases(t *testing.T) {
 	}
 	if a := e.attempt(sentID).Attempt; !a.LeaseAcked || !a.Live() {
 		t.Fatalf("replayed lease not acknowledged: %+v", a)
+	}
+}
+
+func TestSync_CancelForListedLeaseIsHeld(t *testing.T) {
+	e := newEnv(t, wire.SyncHold)
+	w := e.worker(tokA, t0)
+	w.hello()
+	id := e.lease("r1", provA)
+	if rep := w.sync(); len(rep.Assign) != 1 { // delivered; the next sync acknowledges it
+		t.Fatalf("lease not delivered: %+v", rep)
+	}
+
+	// A held sync listing the lease learns of the cancel at once: the cancel
+	// commits, the runner's Cancel wakes the sync.
+	first := w.syncAsync(w.session, running(id)...)
+	held := e.heldWaiter(provA, nil)
+	ok(t, e.db.RequestAttemptCancel(t.Context(), id, e.clk.Now()))
+	ok(t, e.adapter(provA).Cancel(t.Context(), provider.Handle{ExternalID: id}))
+	if rep := decodeSync(t, await(t, first, "woken sync")); !slices.Equal(rep.Cancel, []string{id}) {
+		t.Fatalf("woken sync = %+v, want cancel [%s]", rep, id)
+	}
+
+	// The worker is stopping the job and lists it again: the reply would
+	// only repeat the cancel, so it is held, not answered at once.
+	second := w.syncAsync(w.session, running(id)...)
+	held = e.heldWaiter(provA, held)
+	select {
+	case r := <-second:
+		t.Fatalf("a sync repeating a known cancel answered at once: %d %s", r.status, r.body)
+	default:
+	}
+	// A sync that does not list the lease is told at once, and its arrival
+	// releases the held one, which answers with the cancel too.
+	if rep := w.sync(); !slices.Equal(rep.Cancel, []string{id}) {
+		t.Fatalf("sync not listing the lease = %+v, want cancel [%s]", rep, id)
+	}
+	if rep := decodeSync(t, await(t, second, "released sync")); !slices.Equal(rep.Cancel, []string{id}) {
+		t.Fatalf("released sync = %+v, want cancel [%s]", rep, id)
+	}
+}
+
+func TestChanged_CalledAfterCommits(t *testing.T) {
+	e := newEnv(t, 5*time.Millisecond)
+	w := e.worker(tokA, t0)
+	step := func(what string, f func()) {
+		t.Helper()
+		before := e.changes.Load()
+		f()
+		if e.changes.Load() == before {
+			t.Fatalf("Changed not called after %s", what)
+		}
+	}
+	step("a hello", func() { w.hello() })
+	id := e.lease("r1", provA)
+	step("a sync that sends a lease", func() { w.sync() })
+	step("a sync that acknowledges it", func() { w.sync(running(id)...) })
+	step("a log accept", func() { wantStatus(t, w.postLog(id, 0, "out\n", false), http.StatusOK, "log") })
+	step("an artifact upload", func() { wantStatus(t, w.putArtifact(id, "out/a.txt", "a"), http.StatusNoContent, "artifact") })
+	// Each Changed call records whether the hub would now see the attempt
+	// final: the finalize itself must be followed by a call.
+	var sawFinal, sawLost atomic.Bool
+	watch := func() {
+		if d, err := e.db.GetAttempt(context.Background(), id); err == nil && d.Attempt.State == wire.AttemptPassed {
+			sawFinal.Store(true)
+		}
+	}
+	e.onChange.Store(&watch)
+	wantStatus(t, w.postResult(id, result(id, wire.OutcomePassed, 0)), http.StatusOK, "result")
+	if !sawFinal.Load() {
+		t.Fatal("Changed not called after the result finalize")
+	}
+	// A new boot: the hello bumps the epoch and loses the old session's lease.
+	id2 := e.lease("r2", provA)
+	w.acquire(id2)
+	old := *w
+	watchLost := func() {
+		if d, err := e.db.GetAttempt(context.Background(), id2); err == nil && d.Attempt.State == wire.AttemptLost {
+			sawLost.Store(true)
+		}
+	}
+	e.onChange.Store(&watchLost)
+	e.worker(tokA, t0.Add(time.Second)).hello()
+	if !sawLost.Load() {
+		t.Fatal("Changed not called after the hello that lost the old session's lease")
+	}
+	e.onChange.Store(nil)
+	step("a stale result record", func() {
+		wantStatus(t, old.postResult(id2, result(id2, wire.OutcomePassed, 0)), http.StatusConflict, "stale result")
+	})
+	// A fenced call commits nothing and tells the hub nothing.
+	before := e.changes.Load()
+	wantStatus(t, old.postLog(id2, 0, "late\n", false), http.StatusConflict, "stale log")
+	if e.changes.Load() != before {
+		t.Fatal("Changed called after a call that committed nothing")
 	}
 }

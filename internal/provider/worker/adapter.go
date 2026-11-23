@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 
 	"github.com/ciproxy/ciproxy/internal/config"
@@ -14,6 +15,10 @@ import (
 	"github.com/ciproxy/ciproxy/internal/store"
 	"github.com/ciproxy/ciproxy/internal/wire"
 )
+
+// detailTimeout is the err_msg of an attempt whose job hit its timeout, and
+// the Progress.Detail Poll reports for it (§3 "current step, or timeout").
+const detailTimeout = "timeout"
 
 // Adapter is the `worker` provider.Provider for one config entry: one
 // provider, one machine (§7.1). It holds its Info and the Server, nothing
@@ -124,8 +129,8 @@ func (p *Adapter) Poll(ctx context.Context, h provider.Handle) (provider.Progres
 		pr.Phase = provider.PhaseInfraError
 		pr.Detail = string(a.State)
 	}
-	if a.ErrMsg == "timeout" {
-		pr.Detail = "timeout"
+	if a.ErrMsg == detailTimeout {
+		pr.Detail = detailTimeout
 	}
 	pr.ExitCode, pr.FinishedAt = a.ExitCode, a.FinishedAt
 	return pr, nil
@@ -173,7 +178,7 @@ func (p *Adapter) FetchArtifacts(ctx context.Context, h provider.Handle, dir str
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		n, err := p.copyArtifact(root, a.ID, f.Path)
+		n, err := p.copyArtifact(root, dir, a.ID, f.Path)
 		if err != nil {
 			return nil, fmt.Errorf("worker: artifact %s: %w", f.Path, err)
 		}
@@ -182,34 +187,37 @@ func (p *Adapter) FetchArtifacts(ctx context.Context, h provider.Handle, dir str
 	return out, nil
 }
 
-func (p *Adapter) copyArtifact(root *os.Root, attempt, rel string) (int64, error) {
+func (p *Adapter) copyArtifact(root *os.Root, dir, attempt, rel string) (int64, error) {
 	src, err := p.s.opt.Files.OpenArtifact(attempt, rel)
 	if err != nil {
 		return 0, err
 	}
 	defer src.Close()
-	if d := path.Dir(rel); d != "." {
-		if err := root.MkdirAll(d, 0o700); err != nil {
+	sub := path.Dir(rel)
+	if sub != "." {
+		if err := root.MkdirAll(sub, 0o700); err != nil {
 			return 0, err
 		}
 	}
-	tmp := rel + ".ciproxy-tmp"
-	dst, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	// The temporary file is created beside its target (a unique name, so it
+	// never collides with an artifact) and renamed through the root.
+	tmp, err := os.CreateTemp(filepath.Join(dir, filepath.FromSlash(sub)), ".ciproxy-copy-*")
 	if err != nil {
 		return 0, err
 	}
-	n, err := io.Copy(dst, src)
-	if cerr := dst.Close(); err == nil {
+	tmpRel := path.Join(sub, filepath.Base(tmp.Name()))
+	n, err := io.Copy(tmp, src)
+	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
 	if err == nil {
 		err = src.Close()
 	}
 	if err == nil {
-		err = root.Rename(tmp, rel)
+		err = root.Rename(tmpRel, rel)
 	}
 	if err != nil {
-		_ = root.Remove(tmp)
+		_ = root.Remove(tmpRel)
 		return 0, err
 	}
 	return n, nil

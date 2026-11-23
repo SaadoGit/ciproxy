@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -401,6 +404,14 @@ func TestSecrets_OnlyInSyncReply(t *testing.T) {
 	if a := e.attempt(id3).Attempt; a.State != wire.AttemptPassed || !a.LogComplete {
 		t.Fatalf("result blocked by the resolver: %+v", a)
 	}
+	// The 500 is logged with its route and class, never the resolver's text.
+	logged := e.logs.String()
+	if !strings.Contains(logged, `route="POST /v1/leases/{id}/logs"`) || !strings.Contains(logged, `class="secret resolution failed"`) {
+		t.Fatalf("5xx not logged with route and class: %q", logged)
+	}
+	if strings.Contains(logged, "secret unavailable") || strings.Contains(logged, secretValue) {
+		t.Fatalf("resolver text reached the log: %q", logged)
+	}
 	id2 := e.lease("r2", provA)
 	if rep := w.sync(); len(rep.Assign) != 0 {
 		t.Fatalf("assignment sent without its secret: %+v", rep)
@@ -493,4 +504,132 @@ func deref(p *int) any {
 		return nil
 	}
 	return *p
+}
+
+func TestResult_ArtifactsStateIsFailSafe(t *testing.T) {
+	e := newEnv(t, 5*time.Millisecond)
+	w := e.worker(tokA, t0)
+	w.hello()
+	for i, c := range []struct {
+		name   string
+		posted wire.ArtifactsState
+		want   wire.ArtifactsState
+	}{
+		{"Incomplete", wire.ArtifactsIncomplete, wire.ArtifactsIncomplete},
+		{"Absent", "", wire.ArtifactsIncomplete},
+		{"Unknown", "mostly", wire.ArtifactsIncomplete},
+		{"Complete", wire.ArtifactsComplete, wire.ArtifactsComplete},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run := "f" + string(rune('a'+i))
+			id := e.lease(run, provA)
+			w.acquire(id)
+			res := result(id, wire.OutcomePassed, 0)
+			res.Artifacts = c.posted
+			wantStatus(t, w.postResult(id, res), http.StatusOK, "result")
+			a := e.attempt(id)
+			if a.Attempt.State != wire.AttemptPassed || a.Leg.State != wire.LegPassed || a.Attempt.ArtifactsState != c.want {
+				t.Fatalf("attempt %s artifacts %q, leg %s; want passed %q passed", a.Attempt.State, a.Attempt.ArtifactsState, a.Leg.State, c.want)
+			}
+			_, hit, err := e.db.LookupCache(t.Context(), "example-app", jobName, "hash-"+run, e.clk.Now())
+			ok(t, err)
+			if hit != (c.want == wire.ArtifactsComplete) {
+				t.Fatalf("cache entry = %v with artifacts %q", hit, c.want)
+			}
+		})
+	}
+}
+
+// gatedBody is a request body read by the server: the first read hands out
+// part of the upload and reports it, the rest waits for the gate.
+type gatedBody struct {
+	first, rest string
+	started     chan struct{}
+	gate        chan struct{}
+	step        int
+}
+
+func newGatedBody(first, rest string) *gatedBody {
+	return &gatedBody{first: first, rest: rest, started: make(chan struct{}), gate: make(chan struct{})}
+}
+
+func (b *gatedBody) Read(p []byte) (int, error) {
+	if b.step == 0 { // first read: part of the body, and report it
+		b.step++
+		close(b.started)
+		n := copy(p, b.first)
+		b.first = b.first[n:]
+		return n, nil
+	}
+	if b.step == 1 { // the rest waits for the gate
+		b.step++
+		<-b.gate
+	}
+	if b.first == "" {
+		b.first, b.rest = b.rest, ""
+	}
+	if b.first == "" {
+		return 0, io.EOF
+	}
+	n := copy(p, b.first)
+	b.first = b.first[n:]
+	return n, nil
+}
+
+// serveGated runs one request through the handler from another goroutine
+// and returns once the handler has read the first part of the body.
+func serveGated(t *testing.T, e *env, method, path string, body *gatedBody, session int64) <-chan int {
+	t.Helper()
+	req := httptest.NewRequest(method, path, body)
+	req.Header.Set("Authorization", "Bearer "+tokA)
+	req.Header.Set(wire.HeaderSession, strconv.FormatInt(session, 10))
+	rec := httptest.NewRecorder()
+	handler := e.srv.Handler()
+	done := async(func() int { handler.ServeHTTP(rec, req); return rec.Code })
+	await(t, async(func() struct{} { <-body.started; return struct{}{} }), "request start")
+	return done
+}
+
+func TestWorker_UploadRacingResultIsDiscarded(t *testing.T) {
+	e := newEnv(t, 5*time.Millisecond)
+	w := e.worker(tokA, t0)
+	w.hello()
+	id := e.lease("r1", provA)
+	w.acquire(id)
+	wantStatus(t, w.putArtifact(id, "out/early.txt", "early"), http.StatusNoContent, "upload before the result")
+
+	// The upload passes the lease check and streams; the result lands meanwhile.
+	body := newGatedBody("partial ", "rest")
+	done := serveGated(t, e, http.MethodPut, "/v1/leases/"+id+"/artifacts/out/late.txt", body, w.session)
+	wantStatus(t, w.postResult(id, result(id, wire.OutcomePassed, 0)), http.StatusOK, "result during the upload")
+	close(body.gate)
+	if code := await(t, done, "racing upload"); code != http.StatusConflict {
+		t.Fatalf("upload that outlasted its lease = %d, want 409", code)
+	}
+	arts, err := e.files.ListArtifacts(id)
+	ok(t, err)
+	if len(arts) != 1 || arts[0].Path != "out/early.txt" {
+		t.Fatalf("artifacts = %+v, want only out/early.txt", arts)
+	}
+}
+
+// TestResult_MapsFromFreshSnapshot: a cancel requested while the result is in
+// flight (after authorization) is seen by the outcome mapping.
+func TestResult_MapsFromFreshSnapshot(t *testing.T) {
+	e := newEnv(t, 5*time.Millisecond)
+	w := e.worker(tokA, t0)
+	w.hello()
+	id := e.lease("r1", provA)
+	w.acquire(id)
+	raw := string(mustJSON(t, result(id, wire.OutcomeFailed, 137)))
+	body := newGatedBody(raw[:10], raw[10:])
+	done := serveGated(t, e, http.MethodPost, "/v1/leases/"+id+"/result", body, w.session)
+	ok(t, e.db.RequestAttemptCancel(t.Context(), id, e.clk.Now()))
+	close(body.gate)
+	if code := await(t, done, "result"); code != http.StatusOK {
+		t.Fatalf("result = %d", code)
+	}
+	if a := e.attempt(id); a.Attempt.State != wire.AttemptCanceled || a.Leg.Reason != wire.ReasonTimeout {
+		t.Fatalf("attempt %s, leg %s (%s); want canceled, failed (timeout)", a.Attempt.State, a.Leg.State, a.Leg.Reason)
+	}
 }

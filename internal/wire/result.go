@@ -29,4 +29,9 @@ type Result struct {
 	ExitCode    int     `json:"exit_code"`
 	StartedAt   int64   `json:"started_at"`
 	FinishedAt  int64   `json:"finished_at"`
+	// Artifacts is set on the worker's result POST only: complete when every
+	// artifact upload was accepted, incomplete otherwise. The hub treats it
+	// absent or unknown as incomplete. It is ignored in the hosted result
+	// file, whose artifacts the hub fetches itself.
+	Artifacts ArtifactsState `json:"artifacts,omitempty"`
 }
