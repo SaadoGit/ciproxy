@@ -143,3 +143,25 @@ Everything below was decided while building M1 (units U1.0–U1.10) and is folde
 | provider/worker | 990 / 400 | Sessions and held syncs, five fenced routes, log intake through the redactor, result → outcome mapping, the adapter; the review added the upload re-check, the 5xx log and the `Changed` hook |
 | mock (test only) | 447 / 200 | The fault knobs the hub's recovery tests need |
 | hub | 1944 / 1300 | +49.5%, just under the line; no dead code found by the reviewer |
+
+## 8. M2 design-change notes (R6)
+
+### R6-1 (proposed, awaiting approval): a `lost` attempt is a `transient` infrastructure failure
+
+| | |
+|---|---|
+| Contract touched | §4.2 leg state machine (the retry exclusion rule) and the value of `attempts.err_class` on `lost` attempts |
+| Today | `ExpireLease` and `WorkerHello` finalize a lost attempt with an empty `err_class`. §4.2: "the second excludes the first provider unless it is the only eligible one and the class was `transient`". A lost attempt therefore never qualifies |
+| Failure (U2.5, `TestE2E_KillWorkerMidJobRetriesOrErrors/single_worker`) | The default `init --local` topology has one worker. `kill -9` of it mid-job, then a restart: the new hello finalizes the attempt `lost`, the retry excludes the only provider, and the leg sits queued with a healthy idle worker until `queue_timeout` (30m), then ends `errored (no_provider)`, exit 75 — a hang and a misleading reason |
+| Change | `ExpireLease` and `WorkerHello` record `err_class = transient` on the attempts they finalize `lost`. §4.2's bullet then reads: "…unless it is the only eligible one and the class was `transient` (a `lost` attempt — lease expiry or a new worker session — is `transient`)" |
+| Why it is safe | Only `retry: infra` jobs are retried at all, and they declare themselves safe to run twice (§2.1). At most two attempts per leg is unchanged. `retry: never` still ends `errored (outcome_unknown)` |
+| Tests | store: lost via expiry and via hello carry `transient`; hub: a single eligible provider is reused for the second attempt after a lost first attempt; e2e `single_worker` then expects `passed` with attempts `[lost@local, passed@local]` |
+
+### Recorded with M2 (behaviour made stricter; no observable contract changed)
+
+| Item | Decision |
+|---|---|
+| Self-fence clock (§5.2) | The worker fences when **either** the monotonic or the wall-clock time since the send of its last successful sync reaches `lease_ttl_s`. Go's monotonic clock stops while a host sleeps or a VM is paused (darwin `mach_absolute_time`, Linux `CLOCK_MONOTONIC`), so monotonic alone let a woken worker run past the hub's expiry. A wall clock stepping forward only fences early (safe direction) |
+| Fence during a graceful stop | `execjob.Spec.Fence` escalates a graceful cancel to an immediate kill, so "kills the job's tree immediately" holds even during the 10s grace |
+| Unacknowledged leases | The worker lists once (as `starting`) any lease it cannot or will not run, so the hub stops re-sending it and it expires `lost`. Residual: the hub re-sends an unacknowledged lease indefinitely by design; liveness relies on the worker listing it |
+| Sync answers | Only a decoded `200` moves the deadline; `503`, any other non-2xx, an undecodable body or a transport error is a failed sync (C1-7) |
