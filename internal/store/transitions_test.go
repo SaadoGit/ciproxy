@@ -1148,3 +1148,26 @@ func TestStore_VersionBumpsOnEveryChange(t *testing.T) {
 		last = v
 	}
 }
+
+func TestStore_ExternalIDOwners_MapsVendorBuildsToAttempts(t *testing.T) {
+	db, _ := openTemp(t)
+	submit(t, db, runSpec("r1", job("a"), job("b")))
+	claim(t, db, legID("r1", "a"), "att1")
+	claim(t, db, legID("r1", "b"), "att2")
+	dispatch(t, db, "att1") // records ext-att1
+	owners, err := db.ExternalIDOwners(testCtx(t), hosted, []string{"ext-att1", "ext-att2", "ext-unknown"})
+	ok(t, err)
+	if len(owners) != 1 || owners["ext-att1"] != "att1" {
+		t.Fatalf("owners = %v, want only ext-att1 -> att1 (att2 never recorded a build)", owners)
+	}
+	other, err := db.ExternalIDOwners(testCtx(t), "another-provider", []string{"ext-att1"})
+	ok(t, err)
+	if len(other) != 0 {
+		t.Fatalf("owners for another provider = %v, want none", other)
+	}
+	none, err := db.ExternalIDOwners(testCtx(t), hosted, nil)
+	ok(t, err)
+	if len(none) != 0 {
+		t.Fatalf("owners of no IDs = %v", none)
+	}
+}

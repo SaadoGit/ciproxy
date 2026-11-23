@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/ciproxy/ciproxy/internal/manifest"
@@ -981,6 +982,35 @@ func (db *DB) LiveAttempts(ctx context.Context, providerID string) ([]AttemptDet
 // GetAttempt returns one attempt with its leg and run, or ErrNotFound.
 func (db *DB) GetAttempt(ctx context.Context, attemptID string) (AttemptDetail, error) {
 	return one(ctx, db.read.QueryContext, scanAttemptDetail, selectAttempt+" WHERE a.id = ?", attemptID)
+}
+
+// ExternalIDOwners maps each of the given vendor build IDs of one provider to
+// the attempt that recorded it (§3.3: the hub drops Reconcile candidates that
+// belong to another attempt). IDs no attempt recorded are absent from the map.
+func (db *DB) ExternalIDOwners(ctx context.Context, providerID string, externalIDs []string) (map[string]string, error) {
+	owners := map[string]string{}
+	if len(externalIDs) == 0 {
+		return owners, nil
+	}
+	args := []any{providerID}
+	for _, id := range externalIDs {
+		args = append(args, id)
+	}
+	q := `SELECT external_id, id FROM attempts WHERE provider_id = ? AND external_id != '' AND external_id IN (?` +
+		strings.Repeat(",?", len(externalIDs)-1) + `)`
+	rows, err := db.read.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ext, id string
+		if err := rows.Scan(&ext, &id); err != nil {
+			return nil, err
+		}
+		owners[ext] = id
+	}
+	return owners, rows.Err()
 }
 
 // LookupCache returns the live cache entry for the key (expires_at > now).
