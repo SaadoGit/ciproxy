@@ -91,13 +91,13 @@ func (o Options) clientTokens() []string {
 
 // Hub is the control plane. Build it with New, then Start it.
 type Hub struct {
-	opt       Options
-	cfg       *config.Config
-	db        *store.DB
-	files     *fsstore.Store
-	clock     Clock
-	logf      func(string, ...any)
-	red       *scrub.Redactor
+	opt        Options
+	cfg        *config.Config
+	db         *store.DB
+	files      *fsstore.Store
+	clock      Clock
+	logf       func(string, ...any)
+	red        *scrub.Redactor
 	providers  map[string]provider.Provider
 	infos      map[string]provider.Info    // cached at New: the scheduler never calls an adapter (I2)
 	order      []string                    // provider IDs in Options order
