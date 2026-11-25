@@ -55,9 +55,10 @@ type Config struct {
 
 // Client is read by run, status, cancel and providers. Token is a secret ref.
 type Client struct {
-	Hub   string `yaml:"hub"`
-	Token string `yaml:"token"`
-	CA    string `yaml:"ca"` // optional PEM path for a private hub certificate
+	Hub       string `yaml:"hub"`
+	BackupHub string `yaml:"backup_hub"` // optional standby hub URL for active/standby failover (R6-5)
+	Token     string `yaml:"token"`
+	CA        string `yaml:"ca"` // optional PEM path for a private hub certificate
 }
 
 // Hub is the control plane's own settings. Client tokens are secret refs.
@@ -213,6 +214,7 @@ type Quota struct {
 type Worker struct {
 	ID           string   `yaml:"id"`
 	Hub          string   `yaml:"hub"`
+	BackupHub    string   `yaml:"backup_hub"` // optional standby hub URL for active/standby failover (R6-5)
 	Token        string   `yaml:"token"`
 	CA           string   `yaml:"ca"`
 	Slots        int      `yaml:"slots"`
@@ -314,6 +316,9 @@ func LoadWith(path string, getenv func(string) string) (*Config, error) {
 	c.applyDefaults()
 	if v := getenv("CIPROXY_HUB_URL"); v != "" {
 		c.Client.Hub = v
+	}
+	if v := getenv("CIPROXY_BACKUP_HUB_URL"); v != "" {
+		c.Client.BackupHub = v
 	}
 	if getenv("CIPROXY_TOKEN") != "" {
 		c.Client.Token = "env:CIPROXY_TOKEN" // resolves through the same lookup

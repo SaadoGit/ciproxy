@@ -62,6 +62,7 @@ import (
 // Options configures one worker (the `worker:` block of §2.2, resolved).
 type Options struct {
 	Hub          string // base URL of the hub
+	BackupHub    string // optional standby hub URL for active/standby failover (R6-5)
 	Token        string // resolved bearer token; only ever sent in the Authorization header
 	CA           string // PEM file trusted for the hub's TLS certificate, "" = system roots
 	ID           string // worker ID: labels containers
@@ -120,18 +121,20 @@ var (
 )
 
 type worker struct {
-	opt     Options
-	base    *url.URL
-	hc      *http.Client
-	ws      *workspace.Store
-	jr      *journal
-	now     func() time.Time
-	wall    func() time.Time // stripped of its monotonic reading
-	logf    func(string, ...any)
-	workDir string
-	logs    string // work/logs: the spool, one file per lease
-	out     string // work/out: result files and collected artifacts, per lease
-	tmp     string // work/tmp: bundles in transit
+	opt       Options
+	baseMu    sync.RWMutex
+	bases     []*url.URL
+	activeIdx int
+	hc        *http.Client
+	ws        *workspace.Store
+	jr        *journal
+	now       func() time.Time
+	wall      func() time.Time // stripped of its monotonic reading
+	logf      func(string, ...any)
+	workDir   string
+	logs      string // work/logs: the spool, one file per lease
+	out       string // work/out: result files and collected artifacts, per lease
+	tmp       string // work/tmp: bundles in transit
 
 	// Touched by the sync loop only.
 	why      string // why the last sync failed
@@ -175,11 +178,21 @@ func newWorker(opt Options) (*worker, error) {
 	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" {
 		return nil, fmt.Errorf("workerd: hub URL %q: want an http:// or https:// URL", opt.Hub)
 	}
+	bases := []*url.URL{base}
+	if opt.BackupHub != "" {
+		backup, err := url.Parse(opt.BackupHub)
+		if err != nil || (backup.Scheme != "http" && backup.Scheme != "https") || backup.Host == "" {
+			return nil, fmt.Errorf("workerd: backup hub URL %q: want an http:// or https:// URL", opt.BackupHub)
+		}
+		if backup.String() != base.String() {
+			bases = append(bases, backup)
+		}
+	}
 	root, err := filepath.Abs(opt.WorkDir)
 	if err != nil {
 		return nil, err
 	}
-	w := &worker{opt: opt, base: base, hc: opt.HTTP, now: opt.Now, logf: opt.Logf, workDir: root,
+	w := &worker{opt: opt, bases: bases, hc: opt.HTTP, now: opt.Now, logf: opt.Logf, workDir: root,
 		logs: filepath.Join(root, "logs"), out: filepath.Join(root, "out"), tmp: filepath.Join(root, "tmp"),
 		jobs: map[string]*job{}, gone: map[string]bool{}, load: wire.WorkerLoad{Accepting: true}}
 	w.opt.Tags = append([]string{}, opt.Tags...)
@@ -345,9 +358,15 @@ func (w *worker) syncLoop(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			if failures++; failures == 1 { // one line per streak
+			if len(w.bases) > 1 {
+				next := w.flipBase()
+				if failures == 0 {
+					w.logf("sync failed: %s (trying backup hub %s)", w.why, next)
+				}
+			} else if failures == 0 { // one line per streak
 				w.logf("sync failed: %s (retrying; the lease window keeps running)", w.why)
 			}
+			failures++
 			sleep(ctx, backoff(failures))
 		}
 	}

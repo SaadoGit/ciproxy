@@ -70,3 +70,15 @@ func Open(path string) (*DB, error) {
 func (db *DB) Close() error {
 	return errors.Join(db.write.Close(), db.read.Close())
 }
+
+// Snapshot writes a transactionally consistent, standalone SQLite copy of the
+// database to dstPath using VACUUM INTO (R6-5). dstPath must not exist yet.
+func (db *DB) Snapshot(ctx context.Context, dstPath string) error {
+	if dstPath == "" {
+		return errors.New("store: snapshot path is required")
+	}
+	if _, err := db.write.ExecContext(ctx, "VACUUM INTO ?", dstPath); err != nil {
+		return fmt.Errorf("store: snapshot: %w", err)
+	}
+	return nil
+}

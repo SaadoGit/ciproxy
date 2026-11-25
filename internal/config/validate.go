@@ -84,6 +84,12 @@ func isLoopback(listen string) (bool, error) {
 
 func (p *problems) hub(h Hub, cl Client) {
 	p.hubURL("client.hub", cl.Hub)
+	if cl.BackupHub != "" {
+		p.hubURL("client.backup_hub", cl.BackupHub)
+		if cl.BackupHub == cl.Hub {
+			p.add("client.backup_hub: must differ from client.hub")
+		}
+	}
 	p.ref("client.token", cl.Token, false)
 	loop, err := isLoopback(h.Listen)
 	if err != nil {
@@ -320,6 +326,12 @@ func (p *problems) worker(w *Worker) {
 		p.add("worker.id: required")
 	}
 	p.hubURL("worker.hub", w.Hub)
+	if w.BackupHub != "" {
+		p.hubURL("worker.backup_hub", w.BackupHub)
+		if w.BackupHub == w.Hub {
+			p.add("worker.backup_hub: must differ from worker.hub")
+		}
+	}
 	p.ref("worker.token", w.Token, true)
 	if w.Slots < 1 {
 		p.add("worker.slots: must be at least 1")

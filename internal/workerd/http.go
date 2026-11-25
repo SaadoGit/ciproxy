@@ -52,13 +52,27 @@ func retry(ctx context.Context, try func() verdict) verdict {
 	}
 }
 
+func (w *worker) currentBase() *url.URL {
+	w.baseMu.RLock()
+	defer w.baseMu.RUnlock()
+	return w.bases[w.activeIdx]
+}
+
+func (w *worker) flipBase() string {
+	w.baseMu.Lock()
+	defer w.baseMu.Unlock()
+	w.activeIdx = (w.activeIdx + 1) % len(w.bases)
+	return w.bases[w.activeIdx].String()
+}
+
 // open starts a request to the hub. elems is the path below the hub URL; the
 // session, when set, goes in X-Ciproxy-Session (the lease routes). The token
 // travels only in the Authorization header.
 func (w *worker) open(ctx context.Context, method string, elems []string, q url.Values, session int64,
 	body io.Reader, ctype string) (*http.Response, error) {
-	u := *w.base
-	u.Path, u.RawPath = "/"+path.Join(append([]string{w.base.Path}, elems...)...), ""
+	base := w.currentBase()
+	u := *base
+	u.Path, u.RawPath = "/"+path.Join(append([]string{base.Path}, elems...)...), ""
 	u.RawQuery = q.Encode()
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
