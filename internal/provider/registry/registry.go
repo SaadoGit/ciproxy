@@ -13,6 +13,7 @@ import (
 
 	"github.com/ciproxy/ciproxy/internal/config"
 	"github.com/ciproxy/ciproxy/internal/fsstore"
+	"github.com/ciproxy/ciproxy/internal/power"
 	"github.com/ciproxy/ciproxy/internal/provider"
 	"github.com/ciproxy/ciproxy/internal/provider/codemagic"
 	"github.com/ciproxy/ciproxy/internal/provider/githubactions"
@@ -147,4 +148,21 @@ func resolveSecret(cfg *config.Config, name string) (string, error) {
 		return "", fmt.Errorf("secret %s is not defined in hub config", name)
 	}
 	return cfg.Resolve(s.Source)
+}
+
+// BuildPower constructs a power.Controller for every worker provider with a
+// configured power block (R6-4).
+func BuildPower(cfg *config.Config) (map[string]power.Controller, error) {
+	out := map[string]power.Controller{}
+	for _, e := range cfg.Providers {
+		if e.Power == nil {
+			continue
+		}
+		ctrl, err := power.New(*e.Power)
+		if err != nil {
+			return nil, fmt.Errorf("providers[%s].power: %w", e.ID, err)
+		}
+		out[e.ID] = ctrl
+	}
+	return out, nil
 }

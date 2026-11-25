@@ -24,6 +24,8 @@ func Providers(args []string, stdout, stderr io.Writer) int {
 	set.SetOutput(stderr)
 	probe := set.String("probe", "", "probe provider `ID` now and show what it reports")
 	setUsed := set.String("set-used", "", "set the used minutes of provider ID's current period, as `ID=MIN`")
+	wake := set.String("wake", "", "wake power-managed worker provider `ID`")
+	sleep := set.String("sleep", "", "sleep power-managed worker provider `ID`")
 	asJSON := set.Bool("json", false, "print JSON")
 	pos, code, ok := parseFlags(set, args)
 	if !ok {
@@ -59,6 +61,20 @@ func Providers(args []string, stdout, stderr io.Writer) int {
 	}
 	if *probe != "" {
 		p, err := c.probe(ctx, *probe)
+		if err != nil {
+			return fail(stderr, "providers", err)
+		}
+		shown = append(shown, p)
+	}
+	if *wake != "" {
+		p, err := c.power(ctx, *wake, "wake")
+		if err != nil {
+			return fail(stderr, "providers", err)
+		}
+		shown = append(shown, p)
+	}
+	if *sleep != "" {
+		p, err := c.power(ctx, *sleep, "sleep")
 		if err != nil {
 			return fail(stderr, "providers", err)
 		}

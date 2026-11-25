@@ -109,8 +109,12 @@ func serveHub(cfg *config.Config, home string, clients []hub.Client, stdout, std
 	if err != nil {
 		return err
 	}
+	powerCtrls, err := registry.BuildPower(cfg)
+	if err != nil {
+		return err
+	}
 	h, err := hub.New(hub.Options{Config: cfg, Home: home, DB: db, Files: files, Clients: clients,
-		Redact: redact, Providers: providers, WorkerHandler: workerHandler,
+		Redact: redact, Providers: providers, Power: powerCtrls, WorkerHandler: workerHandler,
 		Logf: logf})
 	if err != nil {
 		return err

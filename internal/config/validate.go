@@ -158,9 +158,15 @@ func (p *problems) providers(list []Provider) map[string]string {
 		case TypeWorker:
 			p.trust(f+".trust", pr.Trust) // a worker never self-reports it: required here
 			p.ref(f+".token", pr.Token, true)
+			if pr.Power != nil {
+				p.power(f+".power", pr.Power)
+			}
 		case TypeGitHubActions, TypeXcodeCloud, TypeCodemagic:
 			if pr.Trust != "" && pr.Trust != manifest.TrustHostedCI {
 				p.add("%s.trust: hosted provider type %s is capped at hosted-ci, got %q", f, pr.Type, string(pr.Trust))
+			}
+			if pr.Power != nil {
+				p.add("%s.power: only supported on worker providers", f)
 			}
 			p.hosted(f, pr)
 		default:
@@ -233,6 +239,51 @@ func (p *problems) hosted(f string, pr Provider) {
 }
 
 func dupID(ids map[string]string, id string) bool { _, ok := ids[id]; return ok }
+
+func (p *problems) power(f string, pw *Power) {
+	if pw.IdleTimeout <= 0 {
+		p.add("%s.idle_timeout: must be positive", f)
+	}
+	if pw.WakeTimeout <= 0 {
+		p.add("%s.wake_timeout: must be positive", f)
+	}
+	if pw.WakePenalty < 0 {
+		p.add("%s.wake_penalty: must be non-negative", f)
+	}
+	for i, pl := range pw.Platforms {
+		if !osArchRE.MatchString(pl) {
+			p.add("%s.platforms[%d]: want \"os/arch\", got %q", f, i, pl)
+		}
+	}
+	switch pw.Driver {
+	case PowerDriverOCI:
+		if pw.InstanceID == "" {
+			p.add("%s.instance_id: required for oci driver", f)
+		}
+		if pw.Auth != "" && pw.Auth != "config" && pw.Auth != "instance_principal" {
+			p.add("%s.auth: want config or instance_principal, got %q", f, pw.Auth)
+		}
+	case PowerDriverAzure:
+		if pw.ResourceGroup == "" {
+			p.add("%s.resource_group: required for azure driver", f)
+		}
+		if pw.VMName == "" {
+			p.add("%s.vm_name: required for azure driver", f)
+		}
+	case PowerDriverCommand:
+		if len(pw.WakeCmd) == 0 || pw.WakeCmd[0] == "" {
+			p.add("%s.wake_cmd: required for command driver", f)
+		}
+		if len(pw.SleepCmd) == 0 || pw.SleepCmd[0] == "" {
+			p.add("%s.sleep_cmd: required for command driver", f)
+		}
+		if len(pw.StateCmd) > 0 && pw.StateCmd[0] == "" {
+			p.add("%s.state_cmd: executable name must be non-empty", f)
+		}
+	default:
+		p.add("%s.driver: unknown driver %q, want oci, azure or command", f, pw.Driver)
+	}
+}
 
 func (p *problems) projects(m map[string]Project, ids map[string]string) {
 	for _, n := range sortedKeys(m) {

@@ -72,6 +72,9 @@ type Candidate struct {
 	CooldownUntil time.Time
 	IsWorker      bool
 	LastSeen      time.Time // workers only
+	Wakeable      bool      // worker has a PowerController (R6-4): eligible even while stale
+	NeedsWake     bool      // worker is asleep, starting, or stopping and must wake before claim
+	WakePenalty   int       // priority penalty applied while NeedsWake is true
 
 	Metered       bool
 	OverThreshold bool // metered and (used+reserved)/limit ≥ spill_threshold
@@ -89,6 +92,8 @@ const (
 	Wait Action = "wait"
 	// EnsureSource: request a source ensure on ProviderID (§5.4), then wait.
 	EnsureSource Action = "ensure_source"
+	// Wake: start sleeping worker ProviderID (R6-4) and wait for it to sync.
+	Wake Action = "wake"
 )
 
 // Decision is the result of Rank.
@@ -132,7 +137,7 @@ func Rank(leg Leg, cands []Candidate, spillAfter time.Duration, now time.Time) D
 	slices.SortFunc(rs, func(a, b ranked) int {
 		return cmp.Or(
 			cmp.Compare(boolInt(a.cand.OverThreshold), boolInt(b.cand.OverThreshold)),
-			cmp.Compare(b.cand.Priority, a.cand.Priority),
+			cmp.Compare(effectivePriority(b.cand), effectivePriority(a.cand)),
 			cmp.Compare(a.weight, b.weight),
 			cmp.Compare(b.hrw, a.hrw),
 			strings.Compare(a.cand.ID, b.cand.ID), // total order whatever the input order
@@ -144,21 +149,32 @@ func Rank(leg Leg, cands []Candidate, spillAfter time.Duration, now time.Time) D
 		d.Order[i] = r.cand.ID
 	}
 	for i, r := range rs {
-		if !r.cand.FreeNow {
-			continue
-		}
-		d.ProviderID, d.Platform = r.cand.ID, r.platform
-		if i > 0 && r.cand.Metered && now.Sub(leg.RunnableAt) < spillAfter {
-			d.WakeAt = leg.RunnableAt.Add(spillAfter)
+		if r.cand.FreeNow {
+			d.ProviderID, d.Platform = r.cand.ID, r.platform
+			if i > 0 && r.cand.Metered && now.Sub(leg.RunnableAt) < spillAfter {
+				d.WakeAt = leg.RunnableAt.Add(spillAfter)
+				return d
+			}
+			d.Action = Claim
+			if r.cand.Source == Satisfiable {
+				d.Action = EnsureSource
+			}
 			return d
 		}
-		d.Action = Claim
-		if r.cand.Source == Satisfiable {
-			d.Action = EnsureSource
+		if r.cand.NeedsWake {
+			d.ProviderID, d.Platform = r.cand.ID, r.platform
+			d.Action = Wake
+			return d
 		}
-		return d
 	}
 	return d
+}
+
+func effectivePriority(c *Candidate) int {
+	if c.NeedsWake {
+		return c.Priority - c.WakePenalty
+	}
+	return c.Priority
 }
 
 // eligible applies the §4.3 filters and returns the platform the provider would
@@ -170,7 +186,7 @@ func eligible(leg Leg, c *Candidate, now time.Time) (Platform, float64, bool) {
 	if c.Trust < leg.MinTrust || c.Source == Blocked {
 		return Platform{}, 0, false
 	}
-	if !c.Healthy || now.Before(c.CooldownUntil) || (c.IsWorker && now.Sub(c.LastSeen) > WorkerFreshness) {
+	if !c.Healthy || now.Before(c.CooldownUntil) || (c.IsWorker && !c.Wakeable && now.Sub(c.LastSeen) > WorkerFreshness) {
 		return Platform{}, 0, false
 	}
 	if (leg.Docker && !c.Docker) || !subset(leg.Tags, c.Tags) {

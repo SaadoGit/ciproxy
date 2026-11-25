@@ -169,6 +169,23 @@ type ProviderStatus struct {
 	Detail              []string     `json:"detail,omitempty"`    // probe lines
 	Quota               *QuotaStatus `json:"quota,omitempty"`     // nil = unmetered
 	Worker              *WorkerState `json:"worker,omitempty"`    // worker providers only
+	Power               *PowerStatus `json:"power,omitempty"`     // power-managed worker providers only (R6-4)
+}
+
+// PowerStatus is the hub's runtime view of a power-managed worker (R6-4).
+type PowerStatus struct {
+	Driver        string `json:"driver"`
+	State         string `json:"state"` // unknown | stopped | starting | running | stopping
+	IdleTimeoutS  int64  `json:"idle_timeout_s"`
+	WakePenalty   int    `json:"wake_penalty,omitempty"`
+	IdleSince     int64  `json:"idle_since,omitempty"`
+	WakeStartedAt int64  `json:"wake_started_at,omitempty"`
+	LastError     string `json:"last_error,omitempty"`
+}
+
+// PowerRequest is the body of POST /v1/providers/{id}/power (R6-4).
+type PowerRequest struct {
+	Action string `json:"action"` // wake | sleep | status
 }
 
 // QuotaStatus is the ledger row of the current period. Overage is

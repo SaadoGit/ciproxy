@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/ciproxy/ciproxy/internal/config"
 	"github.com/ciproxy/ciproxy/internal/manifest"
+	"github.com/ciproxy/ciproxy/internal/power"
 	"github.com/ciproxy/ciproxy/internal/provider"
 	"github.com/ciproxy/ciproxy/internal/quota"
 	"github.com/ciproxy/ciproxy/internal/router"
@@ -99,12 +101,14 @@ func (h *Hub) pass(ctx context.Context, arms map[string]leaseArm) time.Time {
 	if err != nil {
 		return failed("provider view", err)
 	}
+	h.reconcilePower(ctx, v, now, soon)
+	wanted := map[string]bool{}
 	qt := h.cfg.Routing.QueueTimeout.Std()
 	for _, ld := range legs {
 		l := ld.Leg
 		dec := h.rank(ctx, v, ld, now)
 		// queue_timeout counts only while no provider passes the filters; a
-		// busy eligible provider means keep waiting (§4.2).
+		// busy or waking eligible provider means keep waiting (§4.2).
 		if len(dec.Order) == 0 {
 			if expiry := l.RunnableAt.Add(qt); now.Before(expiry) {
 				soon(expiry)
@@ -115,8 +119,15 @@ func (h *Hub) pass(ctx context.Context, arms map[string]leaseArm) time.Time {
 		}
 		switch dec.Action {
 		case router.Claim:
+			wanted[dec.ProviderID] = true
 			h.claim(ctx, v, ld, dec, now)
+		case router.Wake:
+			wanted[dec.ProviderID] = true
+			if dl := h.requestWake(dec.ProviderID, now); !dl.IsZero() {
+				soon(dl)
+			}
 		case router.Wait:
+			wanted[dec.Order[0]] = true
 			soon(dec.WakeAt)
 		case router.EnsureSource:
 			// A source task publishes the run for dec.ProviderID on its own
@@ -125,11 +136,13 @@ func (h *Hub) pass(ctx context.Context, arms map[string]leaseArm) time.Time {
 			if run, ok := h.ensureSource(ld.Run, dec.ProviderID); ok {
 				ld.Run = run
 				if dec = h.rank(ctx, v, ld, now); dec.Action == router.Claim {
+					wanted[dec.ProviderID] = true
 					h.claim(ctx, v, ld, dec, now)
 				}
 			}
 		}
 	}
+	h.checkIdleSleep(v, wanted, now, soon)
 	for _, p := range v.ps {
 		if p.health.CooldownUntil.After(now) {
 			soon(p.health.CooldownUntil)
@@ -163,6 +176,7 @@ type pview struct {
 	health store.ProviderHealth
 	status provider.Status
 	worker *store.Worker // worker-backed providers only; nil until the first sync
+	power  *wire.PowerStatus
 	live   int
 	q      *store.ProviderQuota // metered providers: the current period's row
 	period store.QuotaPeriod
@@ -215,6 +229,7 @@ func (h *Hub) loadView(ctx context.Context, now time.Time) (*view, error) {
 			}
 			p.q = &q
 		}
+		p.power = h.powerSnapshot(id)
 		v.ps = append(v.ps, p)
 		v.byID[id] = p
 	}
@@ -294,7 +309,7 @@ func (h *Hub) rank(ctx context.Context, v *view, ld store.LegDetail, now time.Ti
 	}
 	var cands []router.Candidate
 	for _, p := range v.ps {
-		if c, ok := h.candidate(ctx, v, p, ld); ok {
+		if c, ok := h.candidate(ctx, v, p, ld, now); ok {
 			cands = append(cands, c)
 		}
 	}
@@ -353,7 +368,7 @@ func (h *Hub) requiredTrust(project string, j manifest.Job) int {
 	return router.RequiredTrust(pt, max(jt, 1), st)
 }
 
-func (h *Hub) candidate(ctx context.Context, v *view, p *pview, ld store.LegDetail) (router.Candidate, bool) {
+func (h *Hub) candidate(ctx context.Context, v *view, p *pview, ld store.LegDetail, now time.Time) (router.Candidate, bool) {
 	c := router.Candidate{
 		ID: p.id, Trust: int(p.info.Trust), Priority: p.info.Priority,
 		Healthy: p.health.Healthy, CooldownUntil: p.health.CooldownUntil,
@@ -361,14 +376,38 @@ func (h *Hub) candidate(ctx context.Context, v *view, p *pview, ld store.LegDeta
 	}
 	var offers []router.Platform
 	if isWorkerInfo(p.info) {
-		if p.worker == nil {
+		wakeable := h.hasPower(p.id)
+		c.IsWorker = true
+		if p.worker != nil {
+			w := p.worker
+			c.LastSeen = w.LastSeenAt
+			c.Docker, c.Tags = w.Caps.Docker, w.Caps.Tags
+			offers = []router.Platform{{OS: w.Caps.OS, Arch: w.Caps.Arch}}
+		} else if wakeable && p.cfg != nil && p.cfg.Power != nil && len(p.cfg.Power.Platforms) > 0 {
+			c.Docker, c.Tags = p.cfg.Power.Docker, p.cfg.Power.Tags
+			for _, raw := range p.cfg.Power.Platforms {
+				if osName, arch, ok := strings.Cut(raw, "/"); ok {
+					offers = append(offers, router.Platform{OS: osName, Arch: arch})
+				}
+			}
+		} else {
 			return c, false // a worker becomes a candidate at its first sync (§4.3)
 		}
-		w := p.worker
-		c.IsWorker, c.LastSeen = true, w.LastSeenAt
-		c.Docker, c.Tags = w.Caps.Docker, w.Caps.Tags
-		c.FreeNow = w.Load.Accepting && p.live < w.Caps.Slots
-		offers = []router.Platform{{OS: w.Caps.OS, Arch: w.Caps.Arch}}
+		if wakeable {
+			c.Wakeable = true
+			c.WakePenalty = h.powerWakePenalty(p.id)
+			pstate := h.powerState(p.id)
+			fresh := p.worker != nil && !p.worker.LastSeenAt.IsZero() && now.Sub(p.worker.LastSeenAt) <= router.WorkerFreshness
+			switch {
+			case pstate == power.StateStopping || pstate == power.StateStarting || pstate == power.StateStopped || !fresh:
+				c.FreeNow = false
+				c.NeedsWake = true
+			default:
+				c.FreeNow = p.worker.Load.Accepting && p.live < p.worker.Caps.Slots
+			}
+		} else {
+			c.FreeNow = p.worker.Load.Accepting && p.live < p.worker.Caps.Slots
+		}
 	} else {
 		c.Docker, c.Tags = p.status.Docker, p.status.Tags
 		c.Mapped, c.Jobs = p.status.Jobs != nil, p.status.Jobs
