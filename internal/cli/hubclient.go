@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ciproxy/ciproxy/internal/config"
@@ -141,21 +142,44 @@ func parseFlags(set *flag.FlagSet, args []string) (pos []string, code int, ok bo
 }
 
 type hubClient struct {
-	base  *url.URL
-	token string
-	http  *http.Client
+	mu     sync.Mutex
+	base   *url.URL // primary hub URL
+	backup *url.URL // optional standby hub URL (R6-5)
+	useBkp bool
+	token  string
+	http   *http.Client
+}
+
+func (c *hubClient) currentBase() *url.URL {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.useBkp && c.backup != nil {
+		return c.backup
+	}
+	return c.base
+}
+
+func (c *hubClient) flipBase() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.backup == nil {
+		return false
+	}
+	c.useBkp = !c.useBkp
+	return true
 }
 
 // loadClient builds the client from the `client:` block of the config home,
-// with CIPROXY_HUB_URL and CIPROXY_TOKEN overriding it (§2.2). Without a
-// config file the environment alone is enough.
+// with CIPROXY_HUB_URL, CIPROXY_BACKUP_HUB_URL and CIPROXY_TOKEN overriding it
+// (§2.2, R6-5). Without a config file the environment alone is enough.
 func loadClient() (*hubClient, error) {
 	home := config.Home()
 	cfg, err := config.Load(filepath.Join(home, "config.yaml"))
-	var hubURL, token, ca string
+	var hubURL, backupURL, token, ca string
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		hubURL = envOr("CIPROXY_HUB_URL", defaultHubURL)
+		backupURL = os.Getenv("CIPROXY_BACKUP_HUB_URL")
 		if token = strings.TrimSpace(os.Getenv("CIPROXY_TOKEN")); token == "" {
 			return nil, usagef("no client token: set CIPROXY_TOKEN, or run `ciproxy init --local` (looked for %s)", filepath.Join(home, "config.yaml"))
 		}
@@ -168,12 +192,12 @@ func loadClient() (*hubClient, error) {
 		if token, err = cfg.Resolve(cfg.Client.Token); err != nil { // never carries the value
 			return nil, usagef("client.token: %v", err)
 		}
-		hubURL, ca = cfg.Client.Hub, cfg.Client.CA
+		hubURL, backupURL, ca = cfg.Client.Hub, cfg.Client.BackupHub, cfg.Client.CA
 		if ca != "" && !filepath.IsAbs(ca) {
 			ca = filepath.Join(home, ca)
 		}
 	}
-	return newHubClient(hubURL, token, ca)
+	return newHubClientWithBackup(hubURL, backupURL, token, ca)
 }
 
 func envOr(name, def string) string {
@@ -184,9 +208,23 @@ func envOr(name, def string) string {
 }
 
 func newHubClient(hubURL, token, caFile string) (*hubClient, error) {
+	return newHubClientWithBackup(hubURL, "", token, caFile)
+}
+
+func newHubClientWithBackup(hubURL, backupURL, token, caFile string) (*hubClient, error) {
 	u, err := url.Parse(hubURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, usagef("hub URL %q: want an http:// or https:// URL", hubURL)
+	}
+	var backup *url.URL
+	if backupURL != "" {
+		bu, err := url.Parse(backupURL)
+		if err != nil || (bu.Scheme != "http" && bu.Scheme != "https") || bu.Host == "" {
+			return nil, usagef("backup hub URL %q: want an http:// or https:// URL", backupURL)
+		}
+		if bu.String() != u.String() {
+			backup = bu
+		}
 	}
 	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, TLSHandshakeTimeout: 10 * time.Second}
 	if caFile != "" {
@@ -200,7 +238,7 @@ func newHubClient(hubURL, token, caFile string) (*hubClient, error) {
 		}
 		tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	}
-	return &hubClient{base: u, token: token, http: &http.Client{
+	return &hubClient{base: u, backup: backup, token: token, http: &http.Client{
 		Transport: tr,
 		// The hub never redirects; following one would send the token elsewhere (I8).
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -232,6 +270,7 @@ func (b cancelBody) Close() error {
 func (c *hubClient) do(ctx context.Context, cl call) (*http.Response, error) {
 	deadline := time.Now().Add(retryWindow)
 	delay := retryFirst
+	flipped := false
 	for {
 		resp, err := c.once(ctx, cl)
 		if err == nil {
@@ -243,8 +282,13 @@ func (c *hubClient) do(ctx context.Context, cl call) (*http.Response, error) {
 		if !retryable(err) {
 			return nil, err
 		}
+		if c.flipBase() && !flipped {
+			flipped = true
+			continue // try the backup hub immediately without waiting
+		}
+		flipped = false
 		if time.Now().Add(delay).After(deadline) {
-			return nil, &unreachableError{url: c.base.String(), err: err}
+			return nil, &unreachableError{url: c.currentBase().String(), err: err}
 		}
 		select {
 		case <-ctx.Done():
@@ -267,8 +311,9 @@ func retryable(err error) bool {
 }
 
 func (c *hubClient) once(ctx context.Context, cl call) (*http.Response, error) {
-	u := *c.base
-	u.Path = strings.TrimRight(c.base.Path, "/") + cl.path
+	base := c.currentBase()
+	u := *base
+	u.Path = strings.TrimRight(base.Path, "/") + cl.path
 	u.RawQuery = cl.query.Encode()
 	rctx, cancel := ctx, context.CancelFunc(func() {})
 	if cl.timeout > 0 {

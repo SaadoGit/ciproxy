@@ -163,7 +163,7 @@ func (c *ociController) Wake(ctx context.Context) error {
 	}
 	args := []string{c.bin, "compute", "instance", "action", "--instance-id", c.instanceID, "--action", "START"}
 	args = append(args, c.authArgs()...)
-	_, err := runContained(ctx, args, "PYTHONWARNINGS=ignore")
+	_, err := runContained(ctx, args, "PYTHONWARNINGS=ignore", "SUPPRESS_LABEL_WARNING=True")
 	return err
 }
 
@@ -173,14 +173,14 @@ func (c *ociController) Sleep(ctx context.Context) error {
 	}
 	args := []string{c.bin, "compute", "instance", "action", "--instance-id", c.instanceID, "--action", "SOFTSTOP"}
 	args = append(args, c.authArgs()...)
-	_, err := runContained(ctx, args, "PYTHONWARNINGS=ignore")
+	_, err := runContained(ctx, args, "PYTHONWARNINGS=ignore", "SUPPRESS_LABEL_WARNING=True")
 	return err
 }
 
 func (c *ociController) State(ctx context.Context) (State, error) {
 	args := []string{c.bin, "compute", "instance", "get", "--instance-id", c.instanceID}
 	args = append(args, c.authArgs()...)
-	out, err := runContained(ctx, args, "PYTHONWARNINGS=ignore")
+	out, err := runContained(ctx, args, "PYTHONWARNINGS=ignore", "SUPPRESS_LABEL_WARNING=True")
 	if err != nil {
 		return StateUnknown, err
 	}

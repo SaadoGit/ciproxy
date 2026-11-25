@@ -54,8 +54,12 @@ func workerWith(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		}
 		return filepath.Join(home, p)
 	}
-	fmt.Fprintf(stdout, "ciproxy worker %s: syncing with %s\n", w.ID, w.Hub)
-	err = workerd.Run(ctx, workerd.Options{Hub: w.Hub, Token: token, CA: inHome(w.CA), ID: w.ID, Slots: w.Slots,
+	if w.BackupHub != "" {
+		fmt.Fprintf(stdout, "ciproxy worker %s: syncing with %s (backup %s)\n", w.ID, w.Hub, w.BackupHub)
+	} else {
+		fmt.Fprintf(stdout, "ciproxy worker %s: syncing with %s\n", w.ID, w.Hub)
+	}
+	err = workerd.Run(ctx, workerd.Options{Hub: w.Hub, BackupHub: w.BackupHub, Token: token, CA: inHome(w.CA), ID: w.ID, Slots: w.Slots,
 		Tags: w.Tags, WorkDir: inHome(w.WorkDir), MaxCPU: w.MaxCPU, MinFreeMemMB: w.MinFreeMemMB, Version: Version,
 		Logf: func(format string, a ...any) { fmt.Fprintf(stderr, "ciproxy worker: "+format+"\n", a...) }})
 	if err != nil {

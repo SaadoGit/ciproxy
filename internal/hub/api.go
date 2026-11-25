@@ -38,6 +38,7 @@ func (h *Hub) Handler() http.Handler {
 	mux.Handle("GET /v1/runs/{id}/legs/{job}/artifacts", c(h.handleArtifacts))
 	mux.Handle("GET /v1/runs/{id}/legs/{job}/artifacts/{path...}", c(h.handleArtifact))
 	mux.Handle("GET /v1/status", c(h.handleStatus))
+	mux.Handle("GET /v1/snapshot", c(h.handleSnapshot))
 	mux.Handle("POST /v1/providers/{id}/probe", c(h.handleProbe))
 	mux.Handle("POST /v1/providers/{id}/usage", c(h.handleUsage))
 	mux.Handle("POST /v1/providers/{id}/power", c(h.handlePower))
@@ -399,6 +400,33 @@ func (h *Hub) handleStatus(w http.ResponseWriter, r *http.Request) error {
 		out.Providers = append(out.Providers, providerView(p))
 	}
 	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+// handleSnapshot streams a transactionally consistent SQLite snapshot of the
+// hub database for standby failover replication (R6-5).
+func (h *Hub) handleSnapshot(w http.ResponseWriter, r *http.Request) error {
+	tmp, err := os.CreateTemp(h.opt.Home, ".snapshot-*.db")
+	if err != nil {
+		return err
+	}
+	dst := tmp.Name()
+	_ = tmp.Close()
+	_ = os.Remove(dst) // VACUUM INTO requires the destination not to exist yet
+	defer os.Remove(dst)
+
+	if err := h.db.Snapshot(r.Context(), dst); err != nil {
+		return err
+	}
+	f, err := os.Open(dst)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	if _, err := io.Copy(w, f); err != nil && r.Context().Err() == nil {
+		h.logf("hub: snapshot stream: %v", err)
+	}
 	return nil
 }
 
