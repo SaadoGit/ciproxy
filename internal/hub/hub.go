@@ -20,6 +20,7 @@ import (
 
 	"github.com/ciproxy/ciproxy/internal/config"
 	"github.com/ciproxy/ciproxy/internal/fsstore"
+	"github.com/ciproxy/ciproxy/internal/power"
 	"github.com/ciproxy/ciproxy/internal/provider"
 	"github.com/ciproxy/ciproxy/internal/quota"
 	"github.com/ciproxy/ciproxy/internal/scrub"
@@ -60,6 +61,9 @@ type Options struct {
 	// from stored error text, with the client tokens (§6.2, §6.3).
 	Redact    []string
 	Providers []provider.Provider
+	// Power maps worker provider IDs to optional on-demand wake/sleep
+	// controllers (R6-4).
+	Power map[string]power.Controller
 	// WorkerHandler serves POST /v1/worker/sync and /v1/leases/… and does its
 	// own worker-token auth; nil makes those routes 404.
 	WorkerHandler http.Handler
@@ -94,10 +98,11 @@ type Hub struct {
 	clock     Clock
 	logf      func(string, ...any)
 	red       *scrub.Redactor
-	providers map[string]provider.Provider
-	infos     map[string]provider.Info    // cached at New: the scheduler never calls an adapter (I2)
-	order     []string                    // provider IDs in Options order
-	pcfg      map[string]*config.Provider // config entry by ID; nil when absent
+	providers  map[string]provider.Provider
+	infos      map[string]provider.Info    // cached at New: the scheduler never calls an adapter (I2)
+	order      []string                    // provider IDs in Options order
+	pcfg       map[string]*config.Provider // config entry by ID; nil when absent
+	powerCtrls map[string]power.Controller
 
 	ids idGen
 
@@ -107,6 +112,9 @@ type Hub struct {
 
 	mu      sync.Mutex
 	changed chan struct{} // closed and replaced on every commit: run-version and log waiters (§5.1)
+
+	powerMu sync.Mutex
+	power   map[string]*powerRuntime
 
 	projMu    sync.Mutex
 	projLocks map[string]*sync.Mutex
@@ -137,6 +145,7 @@ func New(opt Options) (*Hub, error) {
 	h := &Hub{
 		opt: opt, cfg: opt.Config, db: opt.DB, files: opt.Files, clock: opt.Clock, logf: opt.Logf, red: red,
 		providers: map[string]provider.Provider{}, infos: map[string]provider.Info{}, pcfg: map[string]*config.Provider{},
+		powerCtrls: map[string]power.Controller{}, power: map[string]*powerRuntime{},
 		wake: make(chan struct{}, 1), probeWake: make(chan struct{}, 1), srcWake: make(chan struct{}, 1),
 		changed: make(chan struct{}), projLocks: map[string]*sync.Mutex{}, running: map[string]bool{},
 	}
@@ -151,6 +160,13 @@ func New(opt Options) (*Hub, error) {
 		}
 		h.providers[id], h.infos[id] = p, info
 		h.order = append(h.order, id)
+	}
+	for id, ctrl := range opt.Power {
+		if ctrl == nil {
+			continue
+		}
+		h.powerCtrls[id] = ctrl
+		h.power[id] = &powerRuntime{driver: ctrl.Driver(), state: power.StateUnknown}
 	}
 	h.ctx, h.cancel = context.WithCancel(context.Background())
 	return h, nil
@@ -195,6 +211,7 @@ func (h *Hub) Start() error {
 		h.wg.Add(1)
 		go func() { defer h.wg.Done(); loop(ctx) }()
 	}
+	h.startPower()
 	return nil
 }
 

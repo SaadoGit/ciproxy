@@ -30,6 +30,13 @@ const (
 	TypeCodemagic     = "codemagic"
 )
 
+// Power drivers for worker on-demand wake and idle sleep (R6-4).
+const (
+	PowerDriverOCI     = "oci"
+	PowerDriverAzure   = "azure"
+	PowerDriverCommand = "command"
+)
+
 // Config is `config.yaml` as loaded, defaults applied.
 type Config struct {
 	Client    Client             `yaml:"client"`
@@ -144,6 +151,39 @@ type Provider struct {
 	RefSyncTimeout Duration                  `yaml:"ref_sync_timeout"`
 
 	Quota *Quota `yaml:"quota"` // nil = unmetered
+	Power *Power `yaml:"power"` // worker only: wake on demand and sleep on idle (R6-4)
+}
+
+// Power configures on-demand wake and idle sleep for a worker provider (R6-4).
+// Auth uses host-side credentials (instance principal, CLI config, or env),
+// never credentials in argv.
+type Power struct {
+	Driver      string   `yaml:"driver"`       // oci | azure | command
+	IdleTimeout Duration `yaml:"idle_timeout"` // default 15m
+	WakeTimeout Duration `yaml:"wake_timeout"` // default 3m
+	WakePenalty int      `yaml:"wake_penalty"` // priority penalty while asleep or waking; >= 0
+
+	// Optional static capabilities used only before the worker's first sync
+	// (once synced, the worker's own persisted capabilities win).
+	Platforms []string `yaml:"platforms"` // "os/arch"
+	Docker    bool     `yaml:"docker"`
+	Tags      []string `yaml:"tags"`
+
+	// oci driver
+	InstanceID string `yaml:"instance_id"`
+	Auth       string `yaml:"auth"`        // config (default) | instance_principal
+	Profile    string `yaml:"profile"`     // optional OCI CLI profile
+	ConfigFile string `yaml:"config_file"` // optional OCI CLI config file path
+
+	// azure driver
+	Subscription  string `yaml:"subscription"`   // optional Azure subscription
+	ResourceGroup string `yaml:"resource_group"` // required for azure
+	VMName        string `yaml:"vm_name"`        // required for azure
+
+	// command driver
+	WakeCmd  []string `yaml:"wake_cmd"`  // required for command
+	SleepCmd []string `yaml:"sleep_cmd"` // required for command
+	StateCmd []string `yaml:"state_cmd"` // optional for command
 }
 
 // ProviderProject is the union of github-actions and codemagic per-project keys.
@@ -314,6 +354,17 @@ func (c *Config) applyDefaults() {
 	for i := range c.Providers {
 		p := &c.Providers[i]
 		if p.Type == TypeWorker {
+			if pw := p.Power; pw != nil {
+				if pw.IdleTimeout == 0 {
+					pw.IdleTimeout = Duration(15 * time.Minute)
+				}
+				if pw.WakeTimeout == 0 {
+					pw.WakeTimeout = Duration(3 * time.Minute)
+				}
+				if pw.Driver == PowerDriverOCI && pw.Auth == "" {
+					pw.Auth = "config"
+				}
+			}
 			continue
 		}
 		if p.Trust == "" {

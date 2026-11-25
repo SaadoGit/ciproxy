@@ -411,6 +411,12 @@ func (c *hubClient) setUsed(ctx context.Context, provider string, minutes float6
 	return out, err
 }
 
+func (c *hubClient) power(ctx context.Context, provider, action string) (wire.ProviderStatus, error) {
+	var out wire.ProviderStatus
+	err := c.callJSON(ctx, call{method: "POST", path: "/v1/providers/" + provider + "/power", jsonBody: wire.PowerRequest{Action: action}, timeout: 2 * time.Minute}, &out)
+	return out, err
+}
+
 // logChunk is one answer of the log route (§5.5).
 type logChunk struct {
 	Data     []byte

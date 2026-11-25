@@ -21,6 +21,7 @@ import (
 	"github.com/ciproxy/ciproxy/internal/config"
 	"github.com/ciproxy/ciproxy/internal/fsstore"
 	"github.com/ciproxy/ciproxy/internal/gitx"
+	"github.com/ciproxy/ciproxy/internal/power"
 	"github.com/ciproxy/ciproxy/internal/provider"
 	"github.com/ciproxy/ciproxy/internal/provider/mock"
 	"github.com/ciproxy/ciproxy/internal/store"
@@ -151,6 +152,7 @@ type harness struct {
 	clock  *fakeClock
 	cfg    *config.Config
 	provs  []provider.Provider
+	power  map[string]power.Controller
 	worker http.Handler
 	repo   string // the client's repository
 	subs   int
@@ -221,7 +223,7 @@ func (h *harness) start() {
 		t.Fatal(err)
 	}
 	hb, err := New(Options{Config: h.cfg, Home: h.home, DB: db, Files: files, Clients: h.clients,
-		Redact: h.redact, Providers: h.provs, WorkerHandler: h.worker, Clock: h.clock, Logf: t.Logf, StatusAPI: h.testStatusAPI()})
+		Redact: h.redact, Providers: h.provs, Power: h.power, WorkerHandler: h.worker, Clock: h.clock, Logf: t.Logf, StatusAPI: h.testStatusAPI()})
 	if err != nil {
 		t.Fatal(err)
 	}

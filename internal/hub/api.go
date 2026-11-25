@@ -40,6 +40,7 @@ func (h *Hub) Handler() http.Handler {
 	mux.Handle("GET /v1/status", c(h.handleStatus))
 	mux.Handle("POST /v1/providers/{id}/probe", c(h.handleProbe))
 	mux.Handle("POST /v1/providers/{id}/usage", c(h.handleUsage))
+	mux.Handle("POST /v1/providers/{id}/power", c(h.handlePower))
 	if wh := h.opt.WorkerHandler; wh != nil { // does its own worker-token auth
 		mux.Handle("POST /v1/worker/sync", wh)
 		mux.Handle("/v1/leases/", wh)
@@ -508,6 +509,11 @@ func providerView(p *pview) wire.ProviderStatus {
 		for _, pl := range p.status.Platforms {
 			out.Platforms = append(out.Platforms, pl.OS+"/"+pl.Arch)
 		}
+	} else if p.cfg != nil && p.cfg.Power != nil && len(p.cfg.Power.Platforms) > 0 {
+		out.Platforms = append([]string(nil), p.cfg.Power.Platforms...)
+	}
+	if p.power != nil {
+		out.Power = p.power
 	}
 	if q := p.q; q != nil {
 		out.Quota = &wire.QuotaStatus{PeriodStart: unixOf(p.period.Start), PeriodEnd: unixOf(p.period.End),

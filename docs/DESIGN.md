@@ -47,7 +47,7 @@ hosted runner: generated stub → `ciproxy exec <job>` → ciproxy-result.json (
 | `exec <job>` | Run one job in the current checkout, no hub | `--expect-sha SHA --attempt ID --plan --out DIR` |
 | `status [run-id]` | Runs, legs, attempts, queue | `--json --watch` |
 | `cancel <run-id>` | Cancel a run | |
-| `providers` | Health, quota, overage, probe, ledger adjustment | `--probe ID --set-used ID=MIN --json` |
+| `providers` | Health, quota, overage, probe, ledger adjustment, power control | `--probe ID --set-used ID=MIN --wake ID --sleep ID --json` |
 | `init` | `.ciproxy.yaml` skeleton, hosted stubs, loopback bootstrap | `--stub github-actions,codemagic --install release\|source@REV --local --force` |
 
 - `run` exit codes: `0` passed (cached included). Single job that failed: the job's own exit code (`1` when the provider cannot report one). Group that failed: `1`.
@@ -721,7 +721,7 @@ One trusted operator. Every client token is an administrator of the hub; there i
 
 | Item | Shape |
 |---|---|
-| `azure-vm` | Wraps a `worker` entry with an optional `PowerController` (`Wake`, `Sleep`, `PowerState`): start on demand, deallocate after `idle_timeout`, router wake penalty. Additive: no v0.1 type changes. |
+| `PowerController` (R6-4, implemented) | Optional `power:` block on any `type: worker` entry (`driver: oci \| azure \| command`, `idle_timeout`, `wake_timeout`, `wake_penalty`): wake on demand, stop/deallocate after `idle_timeout`, manual `POST /v1/providers/{id}/power` and `providers --wake/--sleep`. Additive: no v0.1 type changes. |
 | `circleci`, `azure-devops`, `gitlab` | One package each under the unchanged `Provider`. GitLab job traces support ranges, so `LogLive`. |
 | Other | Embedded dashboard, metrics, poll-based triggers, billing reconciliation, in-flight attach, operator adoption of an `unknown` attempt. |
 
