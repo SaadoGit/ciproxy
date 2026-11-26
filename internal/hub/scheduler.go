@@ -301,9 +301,13 @@ func jobTimeout(j manifest.Job) time.Duration {
 // rank builds the router's view of the leg and its candidates and ranks them.
 func (h *Hub) rank(ctx context.Context, v *view, ld store.LegDetail, now time.Time) router.Decision {
 	j := ld.Leg.JobSpec
+	// A container job with fallback: native does not need Docker (R6-7); any
+	// other container job does.
+	hasContainer := j.Container != nil
+	needsDocker := j.Requires.Docker || (hasContainer && j.Container.Fallback != manifest.ContainerFallbackNative)
 	leg := router.Leg{
 		Project: ld.Run.Project, Job: ld.Leg.Job, Platforms: platforms(j.Requires),
-		Docker: j.Requires.Docker || j.Container != nil, Tags: j.Requires.Tags,
+		Docker: needsDocker, HasContainer: hasContainer, Tags: j.Requires.Tags,
 		MinTrust: h.requiredTrust(ld.Run.Project, j), RunnableAt: ld.Leg.RunnableAt,
 		ExcludedProvider: ld.Leg.ExcludedProvider, PinnedProvider: ld.Run.Flags.Provider,
 	}
@@ -381,10 +385,10 @@ func (h *Hub) candidate(ctx context.Context, v *view, p *pview, ld store.LegDeta
 		if p.worker != nil {
 			w := p.worker
 			c.LastSeen = w.LastSeenAt
-			c.Docker, c.Tags = w.Caps.Docker, w.Caps.Tags
+			c.Docker, c.DockerOnly, c.Tags = w.Caps.Docker, w.Caps.DockerOnly, w.Caps.Tags
 			offers = []router.Platform{{OS: w.Caps.OS, Arch: w.Caps.Arch}}
 		} else if wakeable && p.cfg != nil && p.cfg.Power != nil && len(p.cfg.Power.Platforms) > 0 {
-			c.Docker, c.Tags = p.cfg.Power.Docker, p.cfg.Power.Tags
+			c.Docker, c.DockerOnly, c.Tags = p.cfg.Power.Docker, p.cfg.Power.DockerOnly, p.cfg.Power.Tags
 			for _, raw := range p.cfg.Power.Platforms {
 				if osName, arch, ok := strings.Cut(raw, "/"); ok {
 					offers = append(offers, router.Platform{OS: osName, Arch: arch})
