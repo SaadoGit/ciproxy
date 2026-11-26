@@ -259,6 +259,9 @@ func (c *ociEphemeralController) Sleep(ctx context.Context) error {
 	}
 	var errs []error
 	for _, inst := range instances {
+		if strings.EqualFold(inst.LifecycleState, "TERMINATING") {
+			continue
+		}
 		args := []string{
 			c.bin, "compute", "instance", "terminate",
 			"--instance-id", inst.ID,

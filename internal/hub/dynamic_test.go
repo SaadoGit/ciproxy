@@ -25,6 +25,7 @@ import (
 	"github.com/ciproxy/ciproxy/internal/power"
 	"github.com/ciproxy/ciproxy/internal/provider/mock"
 	"github.com/ciproxy/ciproxy/internal/provider/worker"
+	"github.com/ciproxy/ciproxy/internal/router"
 	"github.com/ciproxy/ciproxy/internal/store"
 	"github.com/ciproxy/ciproxy/internal/wire"
 )
@@ -359,19 +360,21 @@ func TestDynamicProviderEphemeralSecretFileAndSleepOnDelete(t *testing.T) {
 		t.Fatalf("secret file content mismatch: err=%v", err)
 	}
 
-	// Verify PowerFactory got WorkerTokenRef and default HubURL, and SQLite persisted power_json without plaintext token.
+	// Verify PowerFactory got WorkerTokenRef, left omitted HubURL empty so
+	// standby failover supplies its own hub URL, and SQLite persisted
+	// power_json without plaintext token or baked-in hub_url.
 	mu.Lock()
 	pwSeen := gotPower
 	mu.Unlock()
-	if pwSeen.WorkerTokenRef != "file:secrets/dyn-eph-hz-1.token" || pwSeen.HubURL != "http://hub.example.internal:7878" {
+	if pwSeen.WorkerTokenRef != "file:secrets/dyn-eph-hz-1.token" || pwSeen.HubURL != "" {
 		t.Fatalf("PowerFactory saw %+v", pwSeen)
 	}
 	row, err := h.db.GetDynamicProvider(context.Background(), "eph-hz-1")
 	if err != nil {
 		t.Fatalf("GetDynamicProvider: %v", err)
 	}
-	if len(row.PowerJSON) == 0 || strings.Contains(string(row.PowerJSON), created.Token) {
-		t.Fatalf("power_json missing or leaked token")
+	if len(row.PowerJSON) == 0 || strings.Contains(string(row.PowerJSON), created.Token) || strings.Contains(string(row.PowerJSON), "hub_url") {
+		t.Fatalf("power_json missing, leaked token, or persisted omitted hub_url: %s", string(row.PowerJSON))
 	}
 
 	// Verify Hub.resolveSecret resolves the relative file: ref cleanly even when
@@ -469,6 +472,21 @@ func TestWorkerBinaryEndpoint(t *testing.T) {
 		}
 		if resp.Header.Get("Content-Length") != strconv.Itoa(len(wantPayload)) {
 			t.Fatalf("Content-Length = %q, want %d", resp.Header.Get("Content-Length"), len(wantPayload))
+		}
+	}
+
+	// Symlink escape inside <home>/binaries/ pointing outside must be refused 404.
+	if runtime.GOOS != "windows" {
+		secretOutside := filepath.Join(h.home, "outside-secret.txt")
+		if err := os.WriteFile(secretOutside, []byte("top-secret-do-not-serve"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(secretOutside, filepath.Join(binDir, "ciproxy-linux-amd64")); err != nil {
+			t.Fatal(err)
+		}
+		resp, body = doBearer(t, http.MethodGet, h.srv.URL+"/v1/worker-binary/linux/amd64", created.Token, nil, nil)
+		if resp.StatusCode != http.StatusNotFound || strings.Contains(string(body), "top-secret") {
+			t.Fatalf("symlink escape = (%d, %q), want 404 without secret", resp.StatusCode, body)
 		}
 	}
 }
@@ -576,5 +594,153 @@ func TestEphemeralMaxUptimeDrainsAndSleeps(t *testing.T) {
 	}
 	if _, sleeps := ctrl.counts(); sleeps < 1 {
 		t.Fatalf("sleeps after drain past max_uptime = %d, want >= 1", sleeps)
+	}
+}
+
+func TestEphemeralWakeTimeoutTriggersSleep(t *testing.T) {
+	h := newHarness(t)
+	ctrl := newFakePower(power.StateStopped)
+	ctrl.driver = config.PowerDriverHetzner
+	addWorkerWithPower(h, "eph-stuck", 110, ctrl, config.Power{
+		Driver:      config.PowerDriverHetzner,
+		Mode:        config.PowerModeEphemeral,
+		IdleTimeout: config.Duration(30 * time.Minute),
+		WakeTimeout: config.Duration(2 * time.Minute),
+		Platforms:   []string{"linux/arm64"},
+	})
+	h.start()
+
+	// Manually trigger wake; worker never connects, so wake_timeout expires.
+	var wakeResp map[string]any
+	if code := h.call(http.MethodPost, "/v1/providers/eph-stuck/power", map[string]string{"action": "wake"}, &wakeResp); code != http.StatusOK {
+		t.Fatalf("POST power wake = %d", code)
+	}
+	select {
+	case <-ctrl.onWakeHit:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Wake was not called")
+	}
+
+	// Advance past wake_timeout -> reconcilePower must call Sleep() to tear down
+	// the broken ephemeral VM rather than leaving it billed in the cloud.
+	h.clock.Advance(3 * time.Minute)
+	h.hub.Changed()
+	h.until("ephemeral wake_timeout triggers Sleep", 0, func() bool {
+		_, sleeps := ctrl.counts()
+		return sleeps >= 1
+	})
+}
+
+func TestEphemeralStaleDisconnectTriggersSleep(t *testing.T) {
+	h := newHarness(t)
+	ctrl := newFakePower(power.StateRunning)
+	ctrl.driver = config.PowerDriverHetzner
+	addWorkerWithPower(h, "eph-drop", 110, ctrl, config.Power{
+		Driver:      config.PowerDriverHetzner,
+		Mode:        config.PowerModeEphemeral,
+		IdleTimeout: config.Duration(30 * time.Minute),
+		WakeTimeout: config.Duration(5 * time.Minute),
+		Platforms:   []string{"linux/arm64"},
+	})
+	h.start()
+
+	ctx := context.Background()
+	if _, err := h.db.WorkerHello(ctx, store.Hello{
+		ProviderID: "eph-drop",
+		BootID:     "boot-drop-1",
+		Version:    "v0.2.0",
+		Caps:       wire.WorkerCaps{OS: "linux", Arch: "arm64", Docker: true, Slots: 2},
+		Load:       wire.WorkerLoad{CPU: 0.1, MemFreeMB: 8192, DiskFreeMB: 40000, Accepting: true},
+		Now:        h.clock.Now(),
+	}); err != nil {
+		t.Fatalf("WorkerHello: %v", err)
+	}
+	h.hub.Changed()
+	h.until("eph-drop running", 0, func() bool {
+		return h.hub.powerState("eph-drop") == power.StateRunning
+	})
+
+	// Worker heartbeat goes stale (> router.WorkerFreshness) while idle -> ephemeral
+	// reconciler must call Sleep() instead of silently flipping to StateStopped.
+	h.clock.Advance(router.WorkerFreshness + 15*time.Second)
+	h.hub.Changed()
+	h.until("stale ephemeral worker triggers Sleep", 0, func() bool {
+		_, sleeps := ctrl.counts()
+		return sleeps >= 1
+	})
+}
+
+func TestDynamicProviderDeleteRefusedWhileWakeInFlight(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.Client.Hub = "http://hub.example.internal:7878"
+
+	ctrl := newFakePower(power.StateStopped)
+	ctrl.driver = config.PowerDriverHetzner
+	ctrl.blockWake = make(chan struct{})
+	defer func() {
+		select {
+		case <-ctrl.blockWake:
+		default:
+			close(ctrl.blockWake)
+		}
+	}()
+
+	factory := func(id string, pw config.Power) (power.Controller, error) {
+		return ctrl, nil
+	}
+	startWithWorkerServer(t, h, factory)
+
+	powerBody, err := json.Marshal(config.Power{
+		Driver:           config.PowerDriverHetzner,
+		Mode:             config.PowerModeEphemeral,
+		APIToken:         "env:HETZNER_TOKEN",
+		TailscaleAuthKey: "env:TS_AUTHKEY",
+		ServerType:       "cax21",
+		Location:         "fsn1",
+		Platforms:        []string{"linux/arm64"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, data := doBearer(t, http.MethodPost, h.srv.URL+"/v1/providers", testToken,
+		wire.CreateProviderRequest{ID: "eph-busy", Power: powerBody}, nil)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST ephemeral provider = %d: %s", resp.StatusCode, data)
+	}
+	h.until("initial stopped state", 0, func() bool {
+		return h.hub.powerState("eph-busy") == power.StateStopped
+	})
+
+	// Trigger wake and wait until Wake() is executing in flight.
+	resp, data = doBearer(t, http.MethodPost, h.srv.URL+"/v1/providers/eph-busy/power", testToken,
+		map[string]string{"action": "wake"}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST wake = %d: %s", resp.StatusCode, data)
+	}
+	select {
+	case <-ctrl.onWakeHit:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Wake did not start")
+	}
+
+	// DELETE while Wake is in flight MUST be rejected with 409 Conflict.
+	resp, _ = doBearer(t, http.MethodDelete, h.srv.URL+"/v1/providers/eph-busy", testToken, nil, nil)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("DELETE while wake in flight = %d, want 409", resp.StatusCode)
+	}
+
+	// Unblock Wake and wait for inFlight to clear -> DELETE now succeeds 204 and calls Sleep().
+	close(ctrl.blockWake)
+	h.until("wake finishes", 0, func() bool {
+		h.hub.powerMu.Lock()
+		defer h.hub.powerMu.Unlock()
+		return h.hub.power["eph-busy"] != nil && !h.hub.power["eph-busy"].inFlight
+	})
+	resp, _ = doBearer(t, http.MethodDelete, h.srv.URL+"/v1/providers/eph-busy", testToken, nil, nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE after wake finished = %d, want 204", resp.StatusCode)
+	}
+	if _, sleeps := ctrl.counts(); sleeps < 1 {
+		t.Fatalf("expected Sleep on DELETE after wake finished, got %d", sleeps)
 	}
 }

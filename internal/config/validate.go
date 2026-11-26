@@ -62,6 +62,10 @@ func (p *problems) hubURL(field, raw string) {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		p.add("%s: want an http:// or https:// URL", field)
+		return
+	}
+	if u.User != nil {
+		p.add("%s: must not carry credentials", field)
 	}
 }
 

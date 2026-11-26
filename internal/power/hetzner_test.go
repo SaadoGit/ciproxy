@@ -358,13 +358,12 @@ func TestHetznerController_EphemeralMode(t *testing.T) {
 		t.Errorf("ssh_keys = %v, want [ops-key]", created.SSHKeys)
 	}
 	if !strings.Contains(created.UserData, "docker_only: true") ||
-		!strings.Contains(created.UserData, "backup_hub: http://standby.example.internal:7878") ||
+		!strings.Contains(created.UserData, `backup_hub: "http://standby.example.internal:7878"`) ||
+		!strings.Contains(created.UserData, "iptables -I DOCKER-USER -d 169.254.169.254 -j REJECT") ||
+		!strings.Contains(created.UserData, "iptables -I OUTPUT -m owner --uid-owner ciproxy-worker -d 169.254.169.254 -j REJECT") ||
 		!strings.Contains(created.UserData, wToken) ||
 		!strings.Contains(created.UserData, tsKey) {
 		t.Errorf("user_data missing expected cloud-init content:\n%s", created.UserData)
-	}
-	if strings.Contains(created.UserData, "169.254.169.254") {
-		t.Errorf("hetzner user_data must not include OCI metadata iptables block")
 	}
 
 	// Add a second stale matching server to prove Sleep deletes ALL matching servers.

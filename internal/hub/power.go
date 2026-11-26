@@ -255,16 +255,35 @@ func (h *Hub) reconcilePower(ctx context.Context, v *view, now time.Time, soon f
 			rt.idleSince = time.Time{}
 			rt.lastError = ""
 		case !fresh && rt.state == power.StateRunning:
-			rt.state = power.StateStopped
-			rt.runningSince = time.Time{}
-			rt.idleSince = time.Time{}
+			if rt.mode == config.PowerModeEphemeral {
+				// Never drop a disconnected/crashed ephemeral VM to StateStopped
+				// without terminating it, or the cloud VM bills forever and
+				// wedges future idempotent Wake() calls.
+				if p.live == 0 && !rt.inFlight {
+					if !rt.sleepBackoff.IsZero() && now.Before(rt.sleepBackoff) {
+						soon(rt.sleepBackoff)
+					} else {
+						h.startSleepLocked(p.id, now, workerBootID(p.worker))
+					}
+				}
+			} else {
+				rt.state = power.StateStopped
+				rt.runningSince = time.Time{}
+				rt.idleSince = time.Time{}
+			}
 		}
 		if rt.state == power.StateStarting && !rt.wakeStartedAt.IsZero() {
 			deadline := rt.wakeStartedAt.Add(rt.wakeTimeout)
 			if !now.Before(deadline) {
-				rt.state = power.StateUnknown
 				rt.wakeStartedAt = time.Time{}
 				rt.lastError = "wake timed out before worker synced"
+				if rt.mode == config.PowerModeEphemeral && !rt.inFlight {
+					// Tear down the failed ephemeral VM so it never leaks or
+					// blocks the next idempotent Wake().
+					h.startSleepLocked(p.id, now, "")
+				} else {
+					rt.state = power.StateUnknown
+				}
 				timedOut = append(timedOut, p.id)
 			} else {
 				soon(deadline)

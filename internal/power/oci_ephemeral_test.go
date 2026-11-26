@@ -141,9 +141,10 @@ esac
 	}
 	ud := string(udBytes)
 	for _, want := range []string{
+		"iptables -I DOCKER-USER -d 169.254.169.254 -j REJECT",
 		"iptables -I OUTPUT -m owner --uid-owner ciproxy-worker -d 169.254.169.254 -j REJECT",
 		"docker_only: true",
-		"backup_hub: http://standby.example.internal:7878",
+		`backup_hub: "http://standby.example.internal:7878"`,
 		"cpw_oci_ephemeral_token_5678",
 		"tskey-auth-oci-ephemeral-1234",
 	} {

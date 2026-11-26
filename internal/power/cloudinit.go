@@ -53,17 +53,15 @@ func renderCloudInit(p cloudInitParams) (string, error) {
 	hubURL := strings.TrimRight(p.HubURL, "/")
 	backupHubURL := strings.TrimRight(p.BackupHubURL, "/")
 
-	pkgs := "curl ca-certificates git docker.io"
-	if p.BlockOCIMetadata {
-		pkgs += " iptables"
-	}
+	pkgs := "curl ca-certificates git docker.io iptables"
 
 	var b strings.Builder
 	b.WriteString("#!/usr/bin/env bash\n")
 	b.WriteString("set -euo pipefail\n\n")
 	b.WriteString("export DEBIAN_FRONTEND=noninteractive\n")
 	b.WriteString("apt-get update -y\n")
-	b.WriteString("apt-get install -y --no-install-recommends " + pkgs + "\n\n")
+	b.WriteString("apt-get install -y --no-install-recommends " + pkgs + "\n")
+	b.WriteString("systemctl enable --now docker\n\n")
 
 	b.WriteString("curl -fsSL https://tailscale.com/install.sh | sh\n")
 	b.WriteString("tailscale up --authkey=" + shSingleQuote(p.TailscaleAuthKey) +
@@ -72,9 +70,13 @@ func renderCloudInit(p cloudInitParams) (string, error) {
 
 	b.WriteString("id -u ciproxy-worker >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/ciproxy-worker --shell /usr/sbin/nologin ciproxy-worker\n")
 	b.WriteString("usermod -aG docker ciproxy-worker\n")
-	if p.BlockOCIMetadata {
-		b.WriteString("iptables -I OUTPUT -m owner --uid-owner ciproxy-worker -d 169.254.169.254 -j REJECT\n")
-	}
+	// Block cloud IMDS (169.254.169.254) for BOTH Docker containers (FORWARD /
+	// DOCKER-USER chain) and host ciproxy-worker processes (OUTPUT chain), so
+	// container jobs on OCI and Hetzner cannot read cloud-init user_data
+	// (containing Tailscale/worker secrets) or instance metadata (I8).
+	b.WriteString("iptables -N DOCKER-USER 2>/dev/null || true\n")
+	b.WriteString("iptables -C DOCKER-USER -d 169.254.169.254 -j REJECT 2>/dev/null || iptables -I DOCKER-USER -d 169.254.169.254 -j REJECT\n")
+	b.WriteString("iptables -C OUTPUT -m owner --uid-owner ciproxy-worker -d 169.254.169.254 -j REJECT 2>/dev/null || iptables -I OUTPUT -m owner --uid-owner ciproxy-worker -d 169.254.169.254 -j REJECT\n")
 	b.WriteString("\n")
 
 	b.WriteString("case \"$(uname -m)\" in\n")
@@ -88,11 +90,25 @@ func renderCloudInit(p cloudInitParams) (string, error) {
 			shSingleQuote(p.WorkerBinaryURL) + " -o /usr/local/bin/ciproxy\n")
 	} else {
 		b.WriteString("HUB_URL=" + shSingleQuote(hubURL) + "\n")
+		if backupHubURL != "" {
+			b.WriteString("BACKUP_HUB_URL=" + shSingleQuote(backupHubURL) + "\n")
+		}
 		b.WriteString("WORKER_TOKEN=" + shSingleQuote(p.WorkerToken) + "\n")
-		b.WriteString("curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \\\n")
-		b.WriteString("  -H \"Authorization: Bearer $WORKER_TOKEN\" \\\n")
-		b.WriteString("  \"$HUB_URL/v1/worker-binary/linux/$ARCH\" \\\n")
-		b.WriteString("  -o /usr/local/bin/ciproxy\n")
+		if backupHubURL != "" {
+			b.WriteString("curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \\\n")
+			b.WriteString("  -H \"Authorization: Bearer $WORKER_TOKEN\" \\\n")
+			b.WriteString("  \"$HUB_URL/v1/worker-binary/linux/$ARCH\" \\\n")
+			b.WriteString("  -o /usr/local/bin/ciproxy || \\\n")
+			b.WriteString("curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \\\n")
+			b.WriteString("  -H \"Authorization: Bearer $WORKER_TOKEN\" \\\n")
+			b.WriteString("  \"$BACKUP_HUB_URL/v1/worker-binary/linux/$ARCH\" \\\n")
+			b.WriteString("  -o /usr/local/bin/ciproxy\n")
+		} else {
+			b.WriteString("curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \\\n")
+			b.WriteString("  -H \"Authorization: Bearer $WORKER_TOKEN\" \\\n")
+			b.WriteString("  \"$HUB_URL/v1/worker-binary/linux/$ARCH\" \\\n")
+			b.WriteString("  -o /usr/local/bin/ciproxy\n")
+		}
 	}
 	b.WriteString("chmod 0755 /usr/local/bin/ciproxy\n\n")
 
@@ -105,10 +121,10 @@ func renderCloudInit(p cloudInitParams) (string, error) {
 
 	b.WriteString("cat <<'CIPROXY_CONFIG_EOF' > /var/lib/ciproxy-worker/config.yaml\n")
 	b.WriteString("worker:\n")
-	b.WriteString("  id: " + p.WorkerID + "\n")
-	b.WriteString("  hub: " + hubURL + "\n")
+	b.WriteString("  id: " + strconv.Quote(p.WorkerID) + "\n")
+	b.WriteString("  hub: " + strconv.Quote(hubURL) + "\n")
 	if backupHubURL != "" {
-		b.WriteString("  backup_hub: " + backupHubURL + "\n")
+		b.WriteString("  backup_hub: " + strconv.Quote(backupHubURL) + "\n")
 	}
 	b.WriteString("  token: file:secrets/worker.token\n")
 	b.WriteString("  slots: " + strconv.Itoa(slots) + "\n")
@@ -122,7 +138,7 @@ func renderCloudInit(p cloudInitParams) (string, error) {
 	if len(p.Tags) > 0 {
 		b.WriteString("  tags:\n")
 		for _, tag := range p.Tags {
-			b.WriteString("    - " + tag + "\n")
+			b.WriteString("    - " + strconv.Quote(tag) + "\n")
 		}
 	}
 	b.WriteString("CIPROXY_CONFIG_EOF\n")
@@ -204,6 +220,9 @@ func validateSafeURL(field, raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("power: cloud-init: %s must be an http:// or https:// URL", field)
+	}
+	if u.User != nil {
+		return fmt.Errorf("power: cloud-init: %s must not carry credentials", field)
 	}
 	return nil
 }

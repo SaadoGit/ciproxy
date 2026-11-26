@@ -30,11 +30,14 @@ func TestRenderCloudInit_FullAndParseableConfig(t *testing.T) {
 		"#!/usr/bin/env bash",
 		"set -euo pipefail",
 		"apt-get install -y --no-install-recommends curl ca-certificates git docker.io iptables",
+		"systemctl enable --now docker",
 		"curl -fsSL https://tailscale.com/install.sh | sh",
 		"tailscale up --authkey='tskey-auth-example-ephemeral-key' --hostname='ciproxy-oci-burst-1' --accept-dns=false",
 		"usermod -aG docker ciproxy-worker",
+		"iptables -I DOCKER-USER -d 169.254.169.254 -j REJECT",
 		"iptables -I OUTPUT -m owner --uid-owner ciproxy-worker -d 169.254.169.254 -j REJECT",
 		"\"$HUB_URL/v1/worker-binary/linux/$ARCH\"",
+		"\"$BACKUP_HUB_URL/v1/worker-binary/linux/$ARCH\"",
 		"-H \"Authorization: Bearer $WORKER_TOKEN\"",
 		"chmod 0755 /usr/local/bin/ciproxy",
 		"chmod 0600 /var/lib/ciproxy-worker/secrets/worker.token",
@@ -92,7 +95,7 @@ func TestRenderCloudInit_FullAndParseableConfig(t *testing.T) {
 	}
 }
 
-func TestRenderCloudInit_CustomBinaryURLAndNoOCIMetadata(t *testing.T) {
+func TestRenderCloudInit_CustomBinaryURLAndIMDSBlockOnAllClouds(t *testing.T) {
 	script, err := renderCloudInit(cloudInitParams{
 		WorkerID:         "hz-burst-1",
 		HubURL:           "https://hub.example.internal",
@@ -104,8 +107,13 @@ func TestRenderCloudInit_CustomBinaryURLAndNoOCIMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("renderCloudInit: %v", err)
 	}
-	if strings.Contains(script, "169.254.169.254") {
-		t.Fatalf("BlockOCIMetadata=false must not emit OCI metadata iptables rule")
+	for _, rule := range []string{
+		"iptables -I DOCKER-USER -d 169.254.169.254 -j REJECT",
+		"iptables -I OUTPUT -m owner --uid-owner ciproxy-worker -d 169.254.169.254 -j REJECT",
+	} {
+		if !strings.Contains(script, rule) {
+			t.Fatalf("expected IMDS block rule %q on all ephemeral clouds:\n%s", rule, script)
+		}
 	}
 	if !strings.Contains(script, "'https://releases.example.com/ciproxy-linux-arm64'") {
 		t.Fatalf("expected custom binary URL in script:\n%s", script)
@@ -147,6 +155,7 @@ func TestRenderCloudInit_RejectsInjectionAndInvalidInputs(t *testing.T) {
 		{"hub_url semicolon", func(p *cloudInitParams) { p.HubURL = "http://hub.example.internal;id" }, ""},
 		{"backup_hub_url dollar", func(p *cloudInitParams) { p.BackupHubURL = "http://hub.example.internal/$(whoami)" }, ""},
 		{"worker_binary_url single quote", func(p *cloudInitParams) { p.WorkerBinaryURL = "https://example.com/a'b" }, ""},
+		{"hub_url userinfo credentials", func(p *cloudInitParams) { p.HubURL = "http://user:pass@hub.example.internal:7878" }, ""},
 		{"tag newline", func(p *cloudInitParams) { p.Tags = []string{"good", "bad\ntag"} }, ""},
 		{"tag shell meta", func(p *cloudInitParams) { p.Tags = []string{"bad;rm"} }, ""},
 		{

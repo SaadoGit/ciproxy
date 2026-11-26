@@ -24,6 +24,7 @@ type fakePowerCtrl struct {
 	sleeps     int
 	wakeErr    error
 	sleepErr   error
+	blockWake  chan struct{} // when non-nil, Wake blocks until closed
 	blockSleep chan struct{} // when non-nil, Sleep blocks until closed
 	onSleepHit chan struct{} // closed on first Sleep entry when non-nil
 	onWakeHit  chan struct{} // signaled on Wake
@@ -38,14 +39,24 @@ func (f *fakePowerCtrl) Driver() string { return f.driver }
 func (f *fakePowerCtrl) Wake(ctx context.Context) error {
 	f.mu.Lock()
 	f.wakes++
-	err := f.wakeErr
-	if err == nil {
-		f.state = power.StateRunning
-	}
+	blk := f.blockWake
 	f.mu.Unlock()
 	select {
 	case f.onWakeHit <- struct{}{}:
 	default:
+	}
+	if blk != nil {
+		select {
+		case <-blk:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	err := f.wakeErr
+	if err == nil {
+		f.state = power.StateRunning
 	}
 	return err
 }

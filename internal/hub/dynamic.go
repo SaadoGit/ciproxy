@@ -163,14 +163,6 @@ func (h *Hub) handleCreateProvider(w http.ResponseWriter, r *http.Request) error
 			return errorf(http.StatusBadRequest, wire.CodeInvalid, "power: trailing data")
 		}
 		config.ApplyPowerDefaults(&p)
-		if p.Mode == config.PowerModeEphemeral {
-			if p.HubURL == "" && h.cfg.Client.Hub != "" {
-				p.HubURL = h.cfg.Client.Hub
-			}
-			if p.BackupHubURL == "" && h.cfg.Client.BackupHub != "" && h.cfg.Client.BackupHub != p.HubURL {
-				p.BackupHubURL = h.cfg.Client.BackupHub
-			}
-		}
 		if err := config.ValidatePower(&p); err != nil {
 			return errorf(http.StatusBadRequest, wire.CodeInvalid, "%v", err)
 		}
@@ -306,17 +298,56 @@ func (h *Hub) handleDeleteProvider(w http.ResponseWriter, r *http.Request) error
 	defer h.adminMu.Unlock()
 
 	h.provMu.RLock()
-	exists := h.providers[id] != nil
+	adapter := h.providers[id]
+	info := h.infos[id]
 	isDyn := h.dynamic[id]
 	ctrl := h.powerCtrls[id]
 	cfgEntry := h.pcfg[id]
 	h.provMu.RUnlock()
 
-	if !exists {
+	if adapter == nil {
 		return errorf(http.StatusNotFound, wire.CodeNotFound, "no provider %q", id)
 	}
 	if !isDyn {
 		return errorf(http.StatusBadRequest, wire.CodeInvalid, "static provider cannot be deleted via API")
+	}
+
+	// Refuse deletion while a cloud Wake/Sleep is in flight so a late Wake
+	// completion can never orphan a newly created VM (R6-8).
+	h.powerMu.Lock()
+	inFlight := h.power[id] != nil && h.power[id].inFlight
+	h.powerMu.Unlock()
+	if inFlight {
+		return errorf(http.StatusConflict, wire.CodeStale, "provider has a power operation in flight")
+	}
+
+	// Fence the provider out of scheduling before DeleteDynamicProvider so the
+	// scheduler cannot claim a new leg in the window before DB deletion.
+	h.provMu.Lock()
+	idx := slices.Index(h.order, id)
+	delete(h.providers, id)
+	delete(h.infos, id)
+	delete(h.pcfg, id)
+	delete(h.powerCtrls, id)
+	delete(h.dynamic, id)
+	if idx >= 0 {
+		h.order = slices.Delete(h.order, idx, idx+1)
+	}
+	h.provMu.Unlock()
+
+	restore := func() {
+		h.provMu.Lock()
+		h.providers[id] = adapter
+		h.infos[id] = info
+		h.pcfg[id] = cfgEntry
+		h.dynamic[id] = true
+		if ctrl != nil {
+			h.powerCtrls[id] = ctrl
+		}
+		if !slices.Contains(h.order, id) {
+			h.order = append(h.order, id)
+		}
+		h.provMu.Unlock()
 	}
 
 	err := h.db.DeleteDynamicProvider(r.Context(), id)
@@ -324,9 +355,11 @@ func (h *Hub) handleDeleteProvider(w http.ResponseWriter, r *http.Request) error
 		return errorf(http.StatusNotFound, wire.CodeNotFound, "no provider %q", id)
 	}
 	if errors.Is(err, store.ErrStale) {
+		restore()
 		return errorf(http.StatusConflict, wire.CodeStale, "provider has live attempts")
 	}
 	if err != nil {
+		restore()
 		return err
 	}
 
@@ -334,25 +367,16 @@ func (h *Hub) handleDeleteProvider(w http.ResponseWriter, r *http.Request) error
 		h.opt.WorkerServer.RemoveWorker(id)
 	}
 
-	h.provMu.Lock()
-	delete(h.providers, id)
-	delete(h.infos, id)
-	delete(h.pcfg, id)
-	delete(h.powerCtrls, id)
-	delete(h.dynamic, id)
-	if idx := slices.Index(h.order, id); idx >= 0 {
-		h.order = slices.Delete(h.order, idx, idx+1)
-	}
-	h.provMu.Unlock()
-
 	h.powerMu.Lock()
 	delete(h.power, id)
 	h.powerMu.Unlock()
 
+	// Derive cleanup context from h.ctx (not r.Context()) so a client
+	// disconnect cannot abort ephemeral VM deletion and leak cloud billing.
 	isEphemeral := cfgEntry != nil && cfgEntry.Power != nil && cfgEntry.Power.Mode == config.PowerModeEphemeral
 	if ctrl != nil && isEphemeral {
-		sctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		if serr := ctrl.Sleep(sctx); serr != nil && r.Context().Err() == nil {
+		sctx, cancel := context.WithTimeout(h.ctx, 30*time.Second)
+		if serr := ctrl.Sleep(sctx); serr != nil && h.ctx.Err() == nil {
 			h.logf("hub: delete provider %s: ephemeral sleep: %s", id, h.scrubText(serr.Error()))
 		}
 		cancel()
@@ -397,12 +421,7 @@ func (h *Hub) handleWorkerBinary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	binPath := h.findWorkerBinary(osName, archName)
-	if binPath == "" {
-		writeErr(w, http.StatusNotFound, wire.CodeNotFound, "worker binary not found")
-		return
-	}
-	f, err := os.Open(binPath)
+	f, fi, err := h.openWorkerBinary(osName, archName)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeErr(w, http.StatusNotFound, wire.CodeNotFound, "worker binary not found")
@@ -413,11 +432,6 @@ func (h *Hub) handleWorkerBinary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() {
-		writeErr(w, http.StatusNotFound, wire.CodeNotFound, "worker binary not found")
-		return
-	}
 
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.FormatInt(fi.Size(), 10))
@@ -427,23 +441,50 @@ func (h *Hub) handleWorkerBinary(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Hub) findWorkerBinary(osName, archName string) string {
-	base := filepath.Join(h.opt.Home, "binaries", "ciproxy-"+osName+"-"+archName)
-	candidates := []string{base}
+// openWorkerBinary opens a staged binary strictly confined inside
+// <home>/binaries/ via os.OpenRoot (refusing symlinks that escape the
+// directory and avoiding stat-then-open races). Only when no staged file
+// exists does it fall back to the running hub executable for matching os/arch.
+func (h *Hub) openWorkerBinary(osName, archName string) (*os.File, os.FileInfo, error) {
+	names := []string{"ciproxy-" + osName + "-" + archName}
 	if osName == "windows" {
-		candidates = append(candidates, base+".exe")
+		names = append(names, names[0]+".exe")
 	}
-	for _, p := range candidates {
-		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
-			return p
+	binDir := filepath.Join(h.opt.Home, "binaries")
+	if root, err := os.OpenRoot(binDir); err == nil {
+		defer root.Close()
+		for _, name := range names {
+			lfi, lerr := root.Lstat(name)
+			if lerr != nil {
+				continue
+			}
+			// Refuse symlinks directly (even internal ones) and non-regular files.
+			if !lfi.Mode().IsRegular() {
+				return nil, nil, os.ErrNotExist
+			}
+			f, oerr := root.Open(name)
+			if oerr != nil {
+				return nil, nil, os.ErrNotExist
+			}
+			fi, serr := f.Stat()
+			if serr != nil || !fi.Mode().IsRegular() {
+				_ = f.Close()
+				return nil, nil, os.ErrNotExist
+			}
+			return f, fi, nil
 		}
 	}
 	if osName == runtime.GOOS && archName == runtime.GOARCH {
 		if exe, err := os.Executable(); err == nil && exe != "" {
-			if fi, err := os.Stat(exe); err == nil && fi.Mode().IsRegular() {
-				return exe
+			f, oerr := os.Open(exe)
+			if oerr == nil {
+				fi, serr := f.Stat()
+				if serr == nil && fi.Mode().IsRegular() {
+					return f, fi, nil
+				}
+				_ = f.Close()
 			}
 		}
 	}
-	return ""
+	return nil, nil, os.ErrNotExist
 }
