@@ -282,7 +282,11 @@ func printProviders(w io.Writer, ps []wire.ProviderStatus, detail bool) {
 			// queued: say so here, not only in --json.
 			load := "accepting"
 			if !p.Worker.Load.Accepting {
-				load = fmt.Sprintf("NOT accepting (cpu %.2f, mem free %d MB)", p.Worker.Load.CPU, p.Worker.Load.MemFreeMB)
+				if r := p.Worker.Load.Reason; r != "" {
+					load = fmt.Sprintf("NOT accepting (%s)", r)
+				} else {
+					load = fmt.Sprintf("NOT accepting (cpu %.2f, mem free %d MB)", p.Worker.Load.CPU, p.Worker.Load.MemFreeMB)
+				}
 			}
 			extra = strings.TrimSpace(fmt.Sprintf("worker %s/%s %s seen %s %s", p.Worker.Caps.OS, p.Worker.Caps.Arch, load, stamp(p.Worker.LastSeenAt), extra))
 		}
