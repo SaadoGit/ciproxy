@@ -14,10 +14,11 @@ import (
 	"github.com/ciproxy/ciproxy/internal/wire"
 )
 
-// Providers is `ciproxy providers [--probe ID] [--set-used ID=MIN] [--wake ID] [--sleep ID] [--remove ID] [--json]`:
+// Providers is `ciproxy providers [--probe ID] [--set-used ID=MIN] [--wake ID] [--sleep ID] [--disable ID] [--enable ID] [--remove ID] [--json]`:
 // health, quota and overage of every provider; --probe asks one provider now;
 // --set-used corrects the minutes the ledger holds for the current period;
-// --remove deletes a dynamically registered worker provider.
+// --disable / --enable pauses or resumes routing new jobs to a provider without
+// removing it; --remove deletes a dynamically registered worker provider.
 // --json prints an array of provider objects: all of them, or the ones the
 // flags acted on.
 func Providers(args []string, stdout, stderr io.Writer) int {
@@ -27,6 +28,8 @@ func Providers(args []string, stdout, stderr io.Writer) int {
 	setUsed := set.String("set-used", "", "set the used minutes of provider ID's current period, as `ID=MIN`")
 	wake := set.String("wake", "", "wake power-managed worker provider `ID`")
 	sleep := set.String("sleep", "", "sleep power-managed worker provider `ID`")
+	disable := set.String("disable", "", "disable routing new jobs to provider `ID` (keeps worker service and running jobs intact)")
+	enable := set.String("enable", "", "re-enable routing new jobs to provider `ID`")
 	remove := set.String("remove", "", "remove dynamic worker provider `ID`")
 	asJSON := set.Bool("json", false, "print JSON")
 	pos, code, ok := parseFlags(set, args)
@@ -35,6 +38,9 @@ func Providers(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(pos) > 0 {
 		return fail(stderr, "providers", usagef("unexpected arguments"))
+	}
+	if *disable != "" && *disable == *enable {
+		return fail(stderr, "providers", usagef("cannot both --disable and --enable %s", *disable))
 	}
 	var usedID string
 	var usedMin float64
@@ -57,7 +63,7 @@ func Providers(args []string, stdout, stderr io.Writer) int {
 		if err := c.removeProvider(ctx, *remove); err != nil {
 			return fail(stderr, "providers", err)
 		}
-		if usedID == "" && *probe == "" && *wake == "" && *sleep == "" {
+		if usedID == "" && *probe == "" && *wake == "" && *sleep == "" && *disable == "" && *enable == "" {
 			if *asJSON {
 				_ = writeJSON(stdout, map[string]string{"removed": *remove})
 			} else {
@@ -77,6 +83,20 @@ func Providers(args []string, stdout, stderr io.Writer) int {
 	}
 	if *probe != "" {
 		p, err := c.probe(ctx, *probe)
+		if err != nil {
+			return fail(stderr, "providers", err)
+		}
+		shown = append(shown, p)
+	}
+	if *disable != "" {
+		p, err := c.setDisabled(ctx, *disable, true)
+		if err != nil {
+			return fail(stderr, "providers", err)
+		}
+		shown = append(shown, p)
+	}
+	if *enable != "" {
+		p, err := c.setDisabled(ctx, *enable, false)
 		if err != nil {
 			return fail(stderr, "providers", err)
 		}

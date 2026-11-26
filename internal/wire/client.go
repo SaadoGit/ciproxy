@@ -174,6 +174,7 @@ type ProviderStatus struct {
 	Worker              *WorkerState `json:"worker,omitempty"`    // worker providers only
 	Power               *PowerStatus `json:"power,omitempty"`     // power-managed worker providers only (R6-4)
 	Dynamic             bool         `json:"dynamic,omitempty"`   // registered dynamically via POST /v1/providers (R6-8)
+	Disabled            bool         `json:"disabled,omitempty"`  // administratively disabled from routing new jobs
 }
 
 // PowerStatus is the hub's runtime view of a power-managed worker (R6-4, R6-8).
@@ -191,6 +192,11 @@ type PowerStatus struct {
 // PowerRequest is the body of POST /v1/providers/{id}/power (R6-4).
 type PowerRequest struct {
 	Action string `json:"action"` // wake | sleep | status
+}
+
+// ProviderDisabledRequest is the body of POST /v1/providers/{id}/disabled.
+type ProviderDisabledRequest struct {
+	Disabled bool `json:"disabled"`
 }
 
 // CreateProviderRequest is the body of POST /v1/providers (R6-8).

@@ -204,7 +204,7 @@ const (
 	workerCols = "provider_id, boot_id, session_epoch, version, os, arch, docker, tags_json, slots, accepting, " +
 		"cpu, mem_free_mb, disk_free_mb, last_seen_at, docker_only, reject_reason"
 	healthCols = "provider_id, healthy, cooldown_until, cooldown_class, consecutive_failures, last_error, " +
-		"last_probe_at, last_ok_at, status_json"
+		"last_probe_at, last_ok_at, status_json, disabled"
 	quotaCols = "provider_id, period_start, period_end, limit_min, used_min, reserved_min, adjusted_at"
 	cacheCols = "project, job, input_hash, attempt_id, provider_id, commit_sha, created_at, expires_at"
 )
@@ -374,7 +374,7 @@ func scanHealth(scan func(...any) error) (ProviderHealth, error) {
 	var until, probe, ok sql.NullInt64
 	var status string
 	if err := scan(&h.ProviderID, &h.Healthy, &until, &h.CooldownClass, &h.ConsecutiveFailures,
-		&h.LastError, &probe, &ok, &status); err != nil {
+		&h.LastError, &probe, &ok, &status, &h.Disabled); err != nil {
 		return ProviderHealth{}, err
 	}
 	h.CooldownUntil, h.LastProbeAt, h.LastOKAt = fromUnix(until), fromUnix(probe), fromUnix(ok)

@@ -265,6 +265,8 @@ func printProviders(w io.Writer, ps []wire.ProviderStatus, detail bool) {
 	for _, p := range ps {
 		health := "healthy"
 		switch {
+		case p.Disabled:
+			health = "disabled"
 		case !p.Healthy:
 			health = "unhealthy"
 		case p.CooldownUntil > 0 && time.Unix(p.CooldownUntil, 0).After(time.Now()):

@@ -169,6 +169,7 @@ type ProviderHealth struct {
 	LastProbeAt         time.Time
 	LastOKAt            time.Time
 	StatusJSON          json.RawMessage
+	Disabled            bool
 }
 
 // CacheEntry is a cache_entries row.
@@ -855,6 +856,18 @@ func (db *DB) RecordProviderSuccess(ctx context.Context, providerID string, now 
 		_, err := t.exec(`INSERT INTO provider_health (provider_id, last_ok_at) VALUES (?, ?)
 			ON CONFLICT (provider_id) DO UPDATE SET consecutive_failures = 0, last_ok_at = excluded.last_ok_at`,
 			providerID, now.Unix())
+		return err
+	})
+}
+
+// SetProviderDisabled toggles whether the hub routes new legs to providerID.
+// Guard: none. Effects: the provider_health row is created if missing and its
+// disabled flag is updated without altering health, cooldown, or status_json.
+func (db *DB) SetProviderDisabled(ctx context.Context, providerID string, disabled bool) error {
+	return db.update(ctx, func(t *txn) error {
+		_, err := t.exec(`INSERT INTO provider_health (provider_id, disabled) VALUES (?, ?)
+			ON CONFLICT (provider_id) DO UPDATE SET disabled = excluded.disabled`,
+			providerID, disabled)
 		return err
 	})
 }

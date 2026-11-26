@@ -60,7 +60,8 @@ CREATE TABLE provider_health (
   provider_id TEXT PRIMARY KEY, healthy INTEGER NOT NULL DEFAULT 1,
   cooldown_until INTEGER NOT NULL DEFAULT 0, cooldown_class TEXT NOT NULL DEFAULT '',
   consecutive_failures INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '',
-  last_probe_at INTEGER, last_ok_at INTEGER, status_json TEXT NOT NULL DEFAULT '{}');
+  last_probe_at INTEGER, last_ok_at INTEGER, status_json TEXT NOT NULL DEFAULT '{}',
+  disabled INTEGER NOT NULL DEFAULT 0);
 
 CREATE TABLE cache_entries (
   project TEXT NOT NULL, job TEXT NOT NULL, input_hash TEXT NOT NULL,
