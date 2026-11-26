@@ -64,6 +64,11 @@ func renderCloudInit(p cloudInitParams) (string, error) {
 	b.WriteString("systemctl enable --now docker\n\n")
 
 	b.WriteString("curl -fsSL https://tailscale.com/install.sh | sh\n")
+	b.WriteString("systemctl enable --now tailscaled || true\n")
+	b.WriteString("for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do\n")
+	b.WriteString("  if (tailscale status --json 2>/dev/null || true) | grep -q '\"BackendState\"'; then break; fi\n")
+	b.WriteString("  sleep 2\n")
+	b.WriteString("done\n")
 	b.WriteString("tailscale up --authkey=" + shSingleQuote(p.TailscaleAuthKey) +
 		" --hostname=" + shSingleQuote("ciproxy-"+p.WorkerID) +
 		" --accept-dns=false\n\n")

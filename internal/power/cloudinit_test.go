@@ -32,6 +32,8 @@ func TestRenderCloudInit_FullAndParseableConfig(t *testing.T) {
 		"apt-get install -y --no-install-recommends curl ca-certificates git docker.io iptables",
 		"systemctl enable --now docker",
 		"curl -fsSL https://tailscale.com/install.sh | sh",
+		"systemctl enable --now tailscaled || true",
+		`if (tailscale status --json 2>/dev/null || true) | grep -q '"BackendState"'; then break; fi`,
 		"tailscale up --authkey='tskey-auth-example-ephemeral-key' --hostname='ciproxy-oci-burst-1' --accept-dns=false",
 		"usermod -aG docker ciproxy-worker",
 		"iptables -I DOCKER-USER -d 169.254.169.254 -j REJECT",
