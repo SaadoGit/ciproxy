@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -37,6 +40,16 @@ func dockerRun(c Cmd) (*dockerCtl, []string, error) {
 	}
 	label := LabelAttempt + "=" + c.Attempt
 	argv = append(argv, "--label", label, "-v", k.Workspace+":/work", "-w", "/work")
+	// A container runs as root by default and would leave root-owned files in
+	// /work and in the caches, which the worker's `git clean` and eviction
+	// then cannot remove. HOME=/tmp is a fixed, non-secret, writable path for
+	// the arbitrary uid (execjob refuses a job that sets HOME).
+	if user := k.User; user != "" {
+		argv = append(argv, "--user", user)
+	} else if runtime.GOOS != "windows" {
+		argv = append(argv, "--user", strconv.Itoa(os.Getuid())+":"+strconv.Itoa(os.Getgid()))
+	}
+	argv = append(argv, "-e", "HOME=/tmp")
 	for _, m := range k.Mounts {
 		argv = append(argv, "-v", m.Host+":"+m.Target)
 	}

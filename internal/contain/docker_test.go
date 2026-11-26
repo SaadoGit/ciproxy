@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -55,7 +56,11 @@ func TestDockerRun_ArgvCarriesNamesNotValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"docker", "run", "--rm", "--label", "ciproxy.worker=mac-1", "--label", "ciproxy.attempt=a1",
-		"-v", "/ws:/work", "-w", "/work", "-v", "/cache:/root/.cache", "-e", "JOB_SECRET", "alpine", "sh", "-ec", "make test"}
+		"-v", "/ws:/work", "-w", "/work"}
+	if runtime.GOOS != "windows" {
+		want = append(want, "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()))
+	}
+	want = append(want, "-e", "HOME=/tmp", "-v", "/cache:/root/.cache", "-e", "JOB_SECRET", "alpine", "sh", "-ec", "make test")
 	if !slices.Equal(argv, want) {
 		t.Fatalf("argv\n got %q\nwant %q", argv, want)
 	}
@@ -65,6 +70,22 @@ func TestDockerRun_ArgvCarriesNamesNotValues(t *testing.T) {
 	c.Container.EnvNames = []string{"MISSING"}
 	if _, _, err := dockerRun(c); err == nil {
 		t.Fatal("a container env name absent from Cmd.Env was accepted")
+	}
+}
+
+func TestDockerRun_ExplicitUserWins(t *testing.T) {
+	c := Cmd{Env: []string{"PATH=/usr/bin"}, Attempt: "a1",
+		Container: &Container{Image: "alpine", Workspace: "/ws", Script: "true", User: "1234:5678"}}
+	_, argv, err := dockerRun(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.Index(argv, "--user")
+	if i < 0 || argv[i+1] != "1234:5678" || strings.Count(strings.Join(argv, " "), "--user") != 1 {
+		t.Fatalf("argv %q: want exactly one --user 1234:5678", argv)
+	}
+	if !slices.Contains(argv, "HOME=/tmp") {
+		t.Fatalf("argv %q lacks -e HOME=/tmp", argv)
 	}
 }
 

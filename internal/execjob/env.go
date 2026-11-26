@@ -98,3 +98,19 @@ func buildEnv(s Spec, container bool) (env []string, jobNames []string, err erro
 	}
 	return all.list(), jobNames, nil
 }
+
+// withoutNames is env without the variables called names: the docker client's
+// environment, with the job's values removed.
+func withoutNames(env, names []string) []string {
+	drop := map[string]bool{}
+	for _, n := range names {
+		drop[fold(n)] = true
+	}
+	out := []string{} // never nil: nil would inherit the worker's environment
+	for _, kv := range env {
+		if name, _, _ := strings.Cut(kv, "="); !drop[fold(name)] {
+			out = append(out, kv)
+		}
+	}
+	return out
+}

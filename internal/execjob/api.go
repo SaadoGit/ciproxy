@@ -119,6 +119,10 @@ type Spec struct {
 	// CacheMounts are the bind mounts of the job's cache paths in container
 	// mode (§5.3 step 6), allocated by workspace. Ignored for native jobs.
 	CacheMounts []contain.Mount
+	// NoDocker, when true, runs a container job whose container has
+	// `fallback: native` natively instead of through Docker (the worker has no
+	// usable Docker). A container without that fallback ignores it.
+	NoDocker bool
 }
 
 // Result is what Run observed.

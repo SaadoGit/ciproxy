@@ -124,7 +124,8 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 	defer log.Close() // flushes the held-back tail, also when the job ends in an error
 
 	x := &executor{s: s, dir: dir, osName: osName, scripts: scripts, log: log}
-	if s.Job.Container != nil && s.Attempt == "" {
+	inContainer := useContainer(s)
+	if inContainer && s.Attempt == "" {
 		// contain labels the container by attempt; a local run has none to give.
 		var b [8]byte
 		if _, err := rand.Read(b[:]); err != nil {
@@ -134,8 +135,13 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 	} else {
 		x.attempt = s.Attempt
 	}
-	if x.env, x.envNames, err = buildEnv(s, s.Job.Container != nil); err != nil {
+	if x.env, x.envNames, err = buildEnv(s, inContainer); err != nil {
 		return Result{}, err
+	}
+	if inContainer {
+		if x.image, err = x.resolveImage(ctx); err != nil {
+			return Result{}, cancelOr(ctx, err)
+		}
 	}
 	for i, entry := range s.Job.Run {
 		code, timedOut, err := x.step(ctx, i, entry, budget)
@@ -153,6 +159,45 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 		return Result{}, cancelOr(ctx, nil)
 	}
 	return finish(wire.OutcomePassed, 0)
+}
+
+// useContainer reports whether the job's steps run through `docker run`: it
+// has a container, unless that container allows `fallback: native` and the
+// caller has no Docker.
+func useContainer(s Spec) bool {
+	k := s.Job.Container
+	return k != nil && !(k.Fallback == manifest.ContainerFallbackNative && s.NoDocker)
+}
+
+// resolveImage is the image of the container: the manifest's own, or the one
+// built from its Dockerfile (cached by content). The build runs with the docker
+// client's environment only: the job's variables and secrets never reach it.
+func (x *executor) resolveImage(ctx context.Context) (string, error) {
+	k := x.s.Job.Container
+	if k.Dockerfile == "" {
+		return k.Image, nil
+	}
+	project := projectTag(x.s.Project)
+	image, err := contain.EnsureImage(ctx, withoutNames(x.env, x.envNames), project, x.dir, k.Dockerfile, x.log)
+	if err != nil {
+		return "", fmt.Errorf("execjob: %w", err)
+	}
+	return image, nil
+}
+
+// projectTag maps a manifest project name onto the [a-z0-9-]+ an image tag
+// accepts; an empty or unusable name becomes "local".
+func projectTag(name string) string {
+	b := []byte(strings.ToLower(name))
+	for i, c := range b {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			b[i] = '-'
+		}
+	}
+	if t := strings.Trim(string(b), "-"); t != "" {
+		return t
+	}
+	return "local"
 }
 
 // first returns a when it is not the zero value, else b.
@@ -181,6 +226,7 @@ type executor struct {
 	attempt  string // the attempt contain labels and journals
 	env      []string
 	envNames []string // container mode: the variables the container receives
+	image    string   // container mode: the image every step runs in
 
 	deadline time.Time // zero until the first process has started
 }
@@ -193,8 +239,8 @@ func (x *executor) step(ctx context.Context, i int, entry string, budget time.Du
 		return 0, false, cancelOr(ctx, nil)
 	}
 	cmd := contain.Cmd{Dir: x.dir, Env: x.env, Output: x.log, Worker: x.s.WorkerID, Attempt: x.attempt, Journal: x.s.Journal}
-	if k := x.s.Job.Container; k != nil {
-		cmd.Container = &contain.Container{Image: k.Image, Workspace: x.dir, Mounts: x.s.CacheMounts, EnvNames: x.envNames, Script: entry}
+	if useContainer(x.s) {
+		cmd.Container = &contain.Container{Image: x.image, Workspace: x.dir, Mounts: x.s.CacheMounts, EnvNames: x.envNames, Script: entry}
 	} else if cmd.Path, cmd.Args, err = x.script(i, entry); err != nil {
 		return 0, false, err
 	}

@@ -85,7 +85,8 @@ type Mount struct {
 
 // Container selects container mode for a Cmd. The command run is
 // `docker run --rm --label ciproxy.worker=<W> --label ciproxy.attempt=<A>
-// -v <Workspace>:/work -w /work [-v <mount>…] -e NAME… <Image> sh -ec <Script>`
+// -v <Workspace>:/work -w /work [--user <uid>:<gid>] -e HOME=/tmp [-v <mount>…]
+// -e NAME… <Image> sh -ec <Script>`
 // (§7.1). Each name in EnvNames is passed as `-e NAME` and its value is read
 // from Cmd.Env, so a value is in the docker client's environment and never in
 // argv (I8).
@@ -95,6 +96,10 @@ type Container struct {
 	Mounts    []Mount  // extra bind mounts
 	EnvNames  []string // names (all present in Cmd.Env) the job sees inside the container
 	Script    string   // the text given to `sh -ec`
+	// User is the `--user` value (uid[:gid]). Empty means, off Windows, the
+	// worker's own uid:gid, so files created in /work and in the mounted
+	// caches belong to the worker rather than to root (R6-7).
+	User string
 }
 
 // Cmd is a process to run contained.
