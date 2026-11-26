@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/ciproxy/ciproxy/internal/contain"
 	"github.com/ciproxy/ciproxy/internal/execjob"
 	"github.com/ciproxy/ciproxy/internal/manifest"
 	"github.com/ciproxy/ciproxy/internal/stubs"
@@ -85,8 +86,13 @@ func execIn(ctx context.Context, dir string, args []string, stdout, stderr io.Wr
 	if err != nil {
 		return fail(stderr, "exec", err)
 	}
-	res, err := execjob.Run(ctx, execjob.Spec{Job: job, Project: m.Project, Attempt: *attempt, ExpectedSHA: *expect,
-		Dir: absDir, OutDir: absOut(absDir, *out), Secrets: secrets, Log: stdout})
+	spec := execjob.Spec{Job: job, Project: m.Project, Attempt: *attempt, ExpectedSHA: *expect,
+		Dir: absDir, OutDir: absOut(absDir, *out), Secrets: secrets, Log: stdout}
+	// Only a `fallback: native` job needs to know; others never probe Docker.
+	if job.Container != nil && job.Container.Fallback == manifest.ContainerFallbackNative {
+		spec.NoDocker = !contain.DockerAvailable()
+	}
+	res, err := execjob.Run(ctx, spec)
 	if err != nil {
 		return fail(stderr, "exec", err)
 	}

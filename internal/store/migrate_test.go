@@ -160,8 +160,8 @@ func TestStore_Migrate_Version1To2_KeepsEveryRowAndAddsEmptyTexts(t *testing.T) 
 	ok(t, err)
 	var v int
 	ok(t, db.read.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v))
-	if v != 2 {
-		t.Fatalf("user_version after migration = %d, want 2", v)
+	if v != schemaVersion {
+		t.Fatalf("user_version after migration = %d, want %d", v, schemaVersion)
 	}
 
 	// Every row of every table survives; each run gains three empty texts.
@@ -180,10 +180,12 @@ func TestStore_Migrate_Version1To2_KeepsEveryRowAndAddsEmptyTexts(t *testing.T) 
 		t.Fatalf("rows after migration:\n got %v\nwant %v", migrated, want)
 	}
 
-	// The migrated runs table is the fresh one, column for column.
+	// The migrated runs and workers tables match a fresh database column for column.
 	fresh, _ := openTemp(t)
-	if got, w := tableInfo(t, ctx, db.read, "runs"), tableInfo(t, ctx, fresh.read, "runs"); !reflect.DeepEqual(got, w) {
-		t.Fatalf("migrated runs columns differ from a fresh database:\n got %v\nwant %v", got, w)
+	for _, tbl := range []string{"runs", "workers"} {
+		if got, w := tableInfo(t, ctx, db.read, tbl), tableInfo(t, ctx, fresh.read, tbl); !reflect.DeepEqual(got, w) {
+			t.Fatalf("migrated %s columns differ from a fresh database:\n got %v\nwant %v", tbl, got, w)
+		}
 	}
 
 	// The store reads the old rows and writes the new columns.
@@ -202,12 +204,47 @@ func TestStore_Migrate_Version1To2_KeepsEveryRowAndAddsEmptyTexts(t *testing.T) 
 	before := dumpRows(t, ctx, db.read)
 	ok(t, db.Close())
 
-	// A version-2 database opened again is left alone.
+	// A database at schemaVersion opened again is left alone.
 	db2, err := Open(path)
 	ok(t, err)
 	defer func() { _ = db2.Close() }()
 	ok(t, db2.read.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v))
-	if after := dumpRows(t, ctx, db2.read); v != 2 || !reflect.DeepEqual(after, before) {
+	if after := dumpRows(t, ctx, db2.read); v != schemaVersion || !reflect.DeepEqual(after, before) {
 		t.Fatalf("reopen changed the database: user_version %d\nbefore %v\nafter  %v", v, before, after)
+	}
+}
+
+func TestStore_Migrate_Version2To3_PreservesWorkersAndPersistsDockerOnlyAndReason(t *testing.T) {
+	ctx := testCtx(t)
+	path := filepath.Join(t.TempDir(), "hub-v2.db")
+	raw, err := sql.Open("sqlite", path)
+	ok(t, err)
+	_, err = raw.ExecContext(ctx, v1Schema+"\n"+migrate1to2+"\nPRAGMA user_version = 2;")
+	ok(t, err)
+	_, err = raw.ExecContext(ctx, `INSERT INTO workers (provider_id, boot_id, session_epoch, version, os, arch, docker, tags_json, slots, accepting, cpu, mem_free_mb, disk_free_mb, last_seen_at)
+		VALUES ('w1', 'boot-1', 1, 'v0.1', 'linux', 'amd64', 1, '["fast"]', 2, 1, 0.25, 4096, 10240, ?)`, unix0(t0))
+	ok(t, err)
+	ok(t, raw.Close())
+
+	db, err := Open(path)
+	ok(t, err)
+	defer func() { _ = db.Close() }()
+
+	w, err := db.GetWorker(ctx, "w1")
+	ok(t, err)
+	if w.Caps.DockerOnly || w.Load.Reason != "" || !w.Caps.Docker || w.Caps.Slots != 2 {
+		t.Fatalf("migrated worker = %+v", w)
+	}
+	err = db.RecordWorkerSync(ctx, WorkerSync{
+		ProviderID: "w1", Epoch: 1, Version: "v0.2",
+		Caps: wire.WorkerCaps{OS: "linux", Arch: "amd64", Docker: true, DockerOnly: true, Slots: 2},
+		Load: wire.WorkerLoad{CPU: 0.1, MemFreeMB: 4096, DiskFreeMB: 512, Accepting: false, Reason: "disk low"},
+		Now:  at(10),
+	})
+	ok(t, err)
+	w2, err := db.GetWorker(ctx, "w1")
+	ok(t, err)
+	if !w2.Caps.DockerOnly || w2.Load.Reason != "disk low" || w2.Load.Accepting {
+		t.Fatalf("synced worker = %+v, want DockerOnly=true Reason=disk low", w2)
 	}
 }

@@ -130,6 +130,7 @@ func (w *worker) finish(j *job, spoolPath, outDir string) {
 	_ = os.Remove(filepath.Join(w.tmp, id+".bundle"))
 	j.stopNet()
 	j.stopRun(nil)
+	w.triggerSweep()
 	w.mu.Lock()
 	delete(w.jobs, id)
 	if !j.acked.Load() {
@@ -149,7 +150,12 @@ func (w *worker) execute(j *job, log io.Writer, outDir string) (execjob.Result, 
 	}
 	defer ws.Release()
 	var mounts []contain.Mount
-	if a.Job.Container != nil {
+	hasDocker := w.hasDocker()
+	// A docker_only worker never falls back to native host execution even if
+	// Docker drops after assignment (R6-7).
+	noDocker := !hasDocker && !w.opt.DockerOnly
+	inContainer := a.Job.Container != nil && !(a.Job.Container.Fallback == manifest.ContainerFallbackNative && noDocker)
+	if inContainer {
 		osName, arch := execjob.HostPlatform()
 		mounts, err = ws.CacheMounts(func(c manifest.CacheDir) (string, error) {
 			key, _, _, err := execjob.Plan(manifest.Job{Name: a.Job.Name, Cache: []manifest.CacheDir{c}}, osName, arch, ws.Dir())
@@ -161,7 +167,7 @@ func (w *worker) execute(j *job, log io.Writer, outDir string) (execjob.Result, 
 	}
 	return execjob.Run(j.runCtx, execjob.Spec{Job: a.Job, Project: a.Project, Attempt: a.LeaseID, ExpectedSHA: a.Commit,
 		Dir: ws.Dir(), OutDir: outDir, Secrets: a.Secrets, Timeout: time.Duration(a.TimeoutS) * time.Second,
-		Log: log, WorkerID: w.opt.ID, CacheMounts: mounts, Fence: j.fenced,
+		Log: log, WorkerID: w.opt.ID, CacheMounts: mounts, NoDocker: noDocker, Fence: j.fenced,
 		Journal: func(e contain.Entry) error {
 			if e.PGID != 0 {
 				j.running.Store(true)

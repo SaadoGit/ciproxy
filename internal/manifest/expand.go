@@ -98,7 +98,7 @@ func (m *Manifest) effective(name string) Job {
 	j.Requires.MinTrust = first(j.Requires.MinTrust, TrustHostedCI)
 	dedupe := j.Retry != RetryNever && (j.Dedupe == nil || *j.Dedupe)
 	j.Dedupe = &dedupe
-	if j.Container != nil {
+	if j.Container != nil && j.Container.Fallback != ContainerFallbackNative {
 		j.Requires.Docker = true
 	}
 	return j

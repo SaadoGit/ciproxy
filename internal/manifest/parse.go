@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	stdpath "path"
 	"regexp"
 	"slices"
 	"strings"
@@ -138,8 +139,29 @@ func (m *Manifest) validateJob(p *problems, name string, j Job) {
 		}
 		checkNonEmpty(p, cp+".paths", c.Paths)
 	}
-	if j.Container != nil && j.Container.Image == "" {
-		p.add(path+".container.image", "required")
+	if j.Container != nil {
+		hasImage := j.Container.Image != ""
+		hasDockerfile := j.Container.Dockerfile != ""
+		switch {
+		case hasImage && hasDockerfile:
+			p.add(path+".container", "image and dockerfile are mutually exclusive")
+		case !hasImage && !hasDockerfile:
+			p.add(path+".container.image", "required (or set dockerfile)")
+		}
+		if hasDockerfile {
+			df := j.Container.Dockerfile
+			if strings.HasPrefix(df, "/") || strings.Contains(df, `\`) || strings.HasPrefix(df, "~") {
+				p.add(path+".container.dockerfile", "must be a relative path inside the repository")
+			} else if slices.Contains(strings.Split(df, "/"), "..") {
+				p.add(path+".container.dockerfile", "must stay inside the repository")
+			} else {
+				clean := stdpath.Clean(df)
+				if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+					p.add(path+".container.dockerfile", "must stay inside the repository")
+				}
+			}
+		}
+		checkEnum(p, path+".container.fallback", j.Container.Fallback, ContainerFallbackNative)
 	}
 	checkJobRefs(p, m, path+".after", j.After)
 }

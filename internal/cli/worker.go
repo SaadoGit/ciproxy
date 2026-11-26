@@ -61,6 +61,7 @@ func workerWith(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	}
 	err = workerd.Run(ctx, workerd.Options{Hub: w.Hub, BackupHub: w.BackupHub, Token: token, CA: inHome(w.CA), ID: w.ID, Slots: w.Slots,
 		Tags: w.Tags, WorkDir: inHome(w.WorkDir), MaxCPU: w.MaxCPU, MinFreeMemMB: w.MinFreeMemMB, Version: Version,
+		MaxWorkGB: w.MaxWorkGB, MinFreeDiskGB: w.MinFreeDiskGB, WSTTL: w.WSTTL.Std(), DockerMaxGB: w.DockerMaxGB, DockerOnly: w.DockerOnly,
 		Logf: func(format string, a ...any) { fmt.Fprintf(stderr, "ciproxy worker: "+format+"\n", a...) }})
 	if err != nil {
 		fmt.Fprintf(stderr, "ciproxy worker: %v\n", err)

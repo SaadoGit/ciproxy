@@ -28,7 +28,12 @@ type Leg struct {
 	// Platforms is the job's requires os×arch, in list order. Empty means any.
 	Platforms []Platform
 	Docker    bool
-	Tags      []string
+	// HasContainer is true when the job declares a container: block, whatever
+	// its fallback. Docker is true only when the job cannot run without a
+	// Docker daemon, so a fallback: native container job has HasContainer and
+	// not Docker (R6-7).
+	HasContainer bool
+	Tags         []string
 	// MinTrust is RequiredTrust of the project, the job and its secrets.
 	MinTrust   int
 	RunnableAt time.Time
@@ -66,7 +71,10 @@ type Candidate struct {
 	Jobs      []string // "project/job"
 	Platforms []PlatformOffer
 	Docker    bool
-	Tags      []string
+	// DockerOnly: the worker accepts only jobs that declare a container: block,
+	// and only while its Docker daemon is available (R6-7).
+	DockerOnly bool
+	Tags       []string
 
 	Healthy       bool
 	CooldownUntil time.Time
@@ -190,6 +198,9 @@ func eligible(leg Leg, c *Candidate, now time.Time) (Platform, float64, bool) {
 		return Platform{}, 0, false
 	}
 	if (leg.Docker && !c.Docker) || !subset(leg.Tags, c.Tags) {
+		return Platform{}, 0, false
+	}
+	if c.DockerOnly && (!leg.HasContainer || !c.Docker) {
 		return Platform{}, 0, false
 	}
 	if c.Mapped && !slices.Contains(c.Jobs, leg.Project+"/"+leg.Job) {

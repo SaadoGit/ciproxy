@@ -17,11 +17,12 @@ type SyncRequest struct {
 // WorkerCaps is what the worker can run. Trust and priority are never
 // self-reported: they come from hub config (§2.2).
 type WorkerCaps struct {
-	OS     string   `json:"os"`
-	Arch   string   `json:"arch"`
-	Docker bool     `json:"docker"`
-	Tags   []string `json:"tags"`
-	Slots  int      `json:"slots"`
+	OS         string   `json:"os"`
+	Arch       string   `json:"arch"`
+	Docker     bool     `json:"docker"`
+	DockerOnly bool     `json:"docker_only,omitempty"` // R6-7: only accept jobs with container != nil
+	Tags       []string `json:"tags"`
+	Slots      int      `json:"slots"`
 }
 
 // WorkerLoad is the worker's current load; Accepting is computed on the
@@ -31,6 +32,7 @@ type WorkerLoad struct {
 	MemFreeMB  int64   `json:"mem_free_mb"`
 	DiskFreeMB int64   `json:"disk_free_mb"`
 	Accepting  bool    `json:"accepting"`
+	Reason     string  `json:"reason,omitempty"` // R6-6/R6-7: e.g. "disk low" when Accepting is false
 }
 
 // LeaseState is what a worker reports about a lease it holds.
