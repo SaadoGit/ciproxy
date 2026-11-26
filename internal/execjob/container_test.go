@@ -229,7 +229,7 @@ func TestProjectTag(t *testing.T) {
 
 func TestRun_DockerfileBuildRespectsBudgetAndJournals(t *testing.T) {
 	dir := t.TempDir()
-	script := "#!/bin/sh\nif [ \"$1\" = \"image\" ] && [ \"$2\" = \"inspect\" ]; then exit 1; fi\nif [ \"$1\" = \"build\" ]; then sleep 5; exit 0; fi\nexit 0\n"
+	script := "#!/bin/sh\nif [ \"$1\" = \"image\" ] && [ \"$2\" = \"inspect\" ]; then exit 1; fi\nif [ \"$1\" = \"build\" ]; then sleep 10; exit 0; fi\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestRun_DockerfileBuildRespectsBudgetAndJournals(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(s.Dir, "Dockerfile"), []byte("FROM scratch\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.Timeout = 250 * time.Millisecond
+	s.Timeout = time.Second
 	journaled := 0
 	s.Journal = func(e contain.Entry) error {
 		if e.PGID != 0 {

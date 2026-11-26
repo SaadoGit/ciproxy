@@ -629,7 +629,10 @@ func TestHub_LostAttemptRetriesOnTheOnlyProvider(t *testing.T) {
 	}
 	hello("boot-1")
 	r := h.submit(h.commit(map[string]string{".ciproxy.yaml": fastManifest}), "fast", "main")
-	h.until("claimed", 0, func() bool { return len(h.attempts(r)) == 1 })
+	h.until("claimed and leased", 0, func() bool {
+		as := h.attempts(r)
+		return len(as) == 1 && !as[0].LeaseExpiresAt.IsZero()
+	})
 	h.clock.Advance(60 * time.Second)
 	h.until("lease expiry", 0, func() bool { return h.attempts(r)[0].State == wire.AttemptLost })
 	if c := h.attempts(r)[0].ErrClass; c != wire.ErrClassTransient {
