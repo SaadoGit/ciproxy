@@ -256,10 +256,14 @@ func (h *Hub) reconcilePower(ctx context.Context, v *view, now time.Time, soon f
 			rt.lastError = ""
 		case !fresh && rt.state == power.StateRunning:
 			if rt.mode == config.PowerModeEphemeral {
-				// Never drop a disconnected/crashed ephemeral VM to StateStopped
-				// without terminating it, or the cloud VM bills forever and
-				// wedges future idempotent Wake() calls.
-				if p.live == 0 && !rt.inFlight {
+				// Give an already-running ephemeral VM discovered at hub startup
+				// one WorkerFreshness window to reconnect before terminating it;
+				// once past that window (or once a connected worker goes stale),
+				// terminate it so it cannot bill forever or wedge Wake().
+				graceEnd := rt.runningSince.Add(router.WorkerFreshness)
+				if !rt.runningSince.IsZero() && now.Before(graceEnd) {
+					soon(graceEnd)
+				} else if p.live == 0 && !rt.inFlight {
 					if !rt.sleepBackoff.IsZero() && now.Before(rt.sleepBackoff) {
 						soon(rt.sleepBackoff)
 					} else {
