@@ -11,7 +11,7 @@ import (
 var schemaSQL string
 
 // schemaVersion is the PRAGMA user_version that schema.sql produces.
-const schemaVersion = 4
+const schemaVersion = 5
 
 // migrate1to2 adds the run registry texts (R6-3). ADD COLUMN appends, so a
 // migrated runs table has the same columns, in the same order, as a fresh one.
@@ -36,6 +36,11 @@ CREATE TABLE dynamic_providers (
   power_json TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL);`
 
+// migrate4to5 adds the administrative disabled flag to provider_health so a
+// provider can stop taking new jobs without removing its registration or service.
+const migrate4to5 = `
+ALTER TABLE provider_health ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0;`
+
 // migrate brings the database to schemaVersion in one transaction: a fresh
 // database (user_version 0) gets schema.sql, earlier versions step through
 // their additive DDL migrations. A database already at schemaVersion is left
@@ -58,11 +63,13 @@ func migrate(ctx context.Context, write *sql.DB) error {
 	case 0:
 		step = schemaSQL
 	case 1:
-		step = migrate1to2 + "\n" + migrate2to3 + "\n" + migrate3to4
+		step = migrate1to2 + "\n" + migrate2to3 + "\n" + migrate3to4 + "\n" + migrate4to5
 	case 2:
-		step = migrate2to3 + "\n" + migrate3to4
+		step = migrate2to3 + "\n" + migrate3to4 + "\n" + migrate4to5
 	case 3:
-		step = migrate3to4
+		step = migrate3to4 + "\n" + migrate4to5
+	case 4:
+		step = migrate4to5
 	default:
 		return fmt.Errorf("store: database schema version %d is newer than this binary's %d", v, schemaVersion)
 	}

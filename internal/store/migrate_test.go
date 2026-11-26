@@ -181,9 +181,9 @@ func TestStore_Migrate_Version1To2_KeepsEveryRowAndAddsEmptyTexts(t *testing.T) 
 		t.Fatalf("rows after migration:\n got %v\nwant %v", migrated, want)
 	}
 
-	// The migrated runs and workers tables match a fresh database column for column.
+	// The migrated runs, workers, and provider_health tables match a fresh database column for column.
 	fresh, _ := openTemp(t)
-	for _, tbl := range []string{"runs", "workers"} {
+	for _, tbl := range []string{"runs", "workers", "provider_health"} {
 		if got, w := tableInfo(t, ctx, db.read, tbl), tableInfo(t, ctx, fresh.read, tbl); !reflect.DeepEqual(got, w) {
 			t.Fatalf("migrated %s columns differ from a fresh database:\n got %v\nwant %v", tbl, got, w)
 		}
@@ -247,5 +247,61 @@ func TestStore_Migrate_Version2To3_PreservesWorkersAndPersistsDockerOnlyAndReaso
 	ok(t, err)
 	if !w2.Caps.DockerOnly || w2.Load.Reason != "disk low" || w2.Load.Accepting {
 		t.Fatalf("synced worker = %+v, want DockerOnly=true Reason=disk low", w2)
+	}
+}
+
+func TestStore_Migrate_Version4To5_PreservesHealthAndPersistsDisabled(t *testing.T) {
+	ctx := testCtx(t)
+	path := filepath.Join(t.TempDir(), "hub-v4.db")
+	raw, err := sql.Open("sqlite", path)
+	ok(t, err)
+	_, err = raw.ExecContext(ctx, v1Schema+"\n"+migrate1to2+"\n"+migrate2to3+"\n"+migrate3to4+"\nPRAGMA user_version = 4;")
+	ok(t, err)
+	_, err = raw.ExecContext(ctx, `INSERT INTO provider_health (provider_id, healthy, last_ok_at, status_json)
+		VALUES ('p1', 1, ?, '{"platforms":[]}')`, unix0(t0))
+	ok(t, err)
+	ok(t, raw.Close())
+
+	db, err := Open(path)
+	ok(t, err)
+	defer func() { _ = db.Close() }()
+
+	find := func(id string) ProviderHealth {
+		rows, err := db.ProviderHealthRows(ctx)
+		ok(t, err)
+		for _, r := range rows {
+			if r.ProviderID == id {
+				return r
+			}
+		}
+		t.Fatalf("provider_health row %q not found", id)
+		return ProviderHealth{}
+	}
+
+	if h := find("p1"); !h.Healthy || h.Disabled {
+		t.Fatalf("migrated p1 = %+v, want Healthy=true Disabled=false", h)
+	}
+	ok(t, db.SetProviderDisabled(ctx, "p1", true))
+	if h := find("p1"); !h.Disabled || !h.Healthy {
+		t.Fatalf("after disable p1 = %+v, want Disabled=true Healthy=true", h)
+	}
+	// Health updates must never clobber the administrative disabled flag.
+	ok(t, db.RecordProbe(ctx, "p1", json.RawMessage(`{"platforms":[]}`), at(10)))
+	ok(t, db.RecordProviderSuccess(ctx, "p1", at(20)))
+	_, err = db.RecordProviderFailure(ctx, ProviderFailure{ProviderID: "p1", Class: wire.ErrClassTransient, Msg: "boom", Now: at(30)})
+	ok(t, err)
+	ok(t, db.SeedProviderStatus(ctx, "p1", json.RawMessage(`{"platforms":[]}`)))
+	if h := find("p1"); !h.Disabled {
+		t.Fatalf("health updates clobbered Disabled on p1: %+v", h)
+	}
+
+	ok(t, db.SetProviderDisabled(ctx, "p1", false))
+	if h := find("p1"); h.Disabled {
+		t.Fatalf("after re-enable p1 = %+v, want Disabled=false", h)
+	}
+	// Works for a provider that did not yet have a provider_health row.
+	ok(t, db.SetProviderDisabled(ctx, "p2", true))
+	if h := find("p2"); !h.Disabled || !h.Healthy {
+		t.Fatalf("new row p2 = %+v, want Disabled=true Healthy=true", h)
 	}
 }

@@ -44,6 +44,7 @@ func (h *Hub) Handler() http.Handler {
 	mux.Handle("POST /v1/providers/{id}/probe", c(h.handleProbe))
 	mux.Handle("POST /v1/providers/{id}/usage", c(h.handleUsage))
 	mux.Handle("POST /v1/providers/{id}/power", c(h.handlePower))
+	mux.Handle("POST /v1/providers/{id}/disabled", c(h.handleSetDisabled))
 	mux.HandleFunc("GET /v1/worker-binary/{os}/{arch}", h.handleWorkerBinary)
 	if wh := h.opt.WorkerHandler; wh != nil { // does its own worker-token auth
 		mux.Handle("POST /v1/worker/sync", wh)
@@ -498,6 +499,24 @@ func (h *Hub) handleUsage(w http.ResponseWriter, r *http.Request) error {
 	return h.providerReply(w, r.Context(), id)
 }
 
+// handleSetDisabled is POST /v1/providers/{id}/disabled: pauses or resumes
+// routing new legs to a provider without removing it or interrupting live runs.
+func (h *Hub) handleSetDisabled(w http.ResponseWriter, r *http.Request) error {
+	if _, err := h.knownProvider(r); err != nil {
+		return err
+	}
+	var in wire.ProviderDisabledRequest
+	if err := decode(r, &in); err != nil {
+		return err
+	}
+	id := r.PathValue("id")
+	if err := h.db.SetProviderDisabled(r.Context(), id, in.Disabled); err != nil {
+		return err
+	}
+	h.notify()
+	return h.providerReply(w, r.Context(), id)
+}
+
 func unixOf(t time.Time) int64 {
 	if t.IsZero() {
 		return 0
@@ -544,7 +563,7 @@ func trustName(t provider.Trust) string {
 func providerView(p *pview) wire.ProviderStatus {
 	hl := p.health
 	out := wire.ProviderStatus{ID: p.id, Type: p.info.Type, Trust: trustName(p.info.Trust), Priority: p.info.Priority,
-		Healthy: hl.Healthy, CooldownUntil: unixOf(hl.CooldownUntil), CooldownClass: hl.CooldownClass,
+		Healthy: hl.Healthy, Disabled: hl.Disabled, CooldownUntil: unixOf(hl.CooldownUntil), CooldownClass: hl.CooldownClass,
 		ConsecutiveFailures: hl.ConsecutiveFailures, LastError: hl.LastError, LastProbeAt: unixOf(hl.LastProbeAt),
 		LastOKAt: unixOf(hl.LastOKAt), LiveAttempts: p.live, Detail: p.status.Detail, Dynamic: p.dynamic}
 	if w := p.worker; w != nil {

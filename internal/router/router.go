@@ -77,6 +77,7 @@ type Candidate struct {
 	Tags       []string
 
 	Healthy       bool
+	Disabled      bool // administratively disabled from routing new legs
 	CooldownUntil time.Time
 	IsWorker      bool
 	LastSeen      time.Time // workers only
@@ -188,6 +189,9 @@ func effectivePriority(c *Candidate) int {
 // eligible applies the §4.3 filters and returns the platform the provider would
 // run the leg on and that platform's weight.
 func eligible(leg Leg, c *Candidate, now time.Time) (Platform, float64, bool) {
+	if c.Disabled {
+		return Platform{}, 0, false
+	}
 	if c.ID == leg.ExcludedProvider || (leg.PinnedProvider != "" && c.ID != leg.PinnedProvider) {
 		return Platform{}, 0, false
 	}

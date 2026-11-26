@@ -462,6 +462,12 @@ func (c *hubClient) power(ctx context.Context, provider, action string) (wire.Pr
 	return out, err
 }
 
+func (c *hubClient) setDisabled(ctx context.Context, provider string, disabled bool) (wire.ProviderStatus, error) {
+	var out wire.ProviderStatus
+	err := c.callJSON(ctx, call{method: "POST", path: "/v1/providers/" + url.PathEscape(provider) + "/disabled", jsonBody: wire.ProviderDisabledRequest{Disabled: disabled}}, &out)
+	return out, err
+}
+
 func (c *hubClient) removeProvider(ctx context.Context, provider string) error {
 	resp, err := c.do(ctx, call{method: http.MethodDelete, path: "/v1/providers/" + url.PathEscape(provider), timeout: callTimeout})
 	if err != nil {

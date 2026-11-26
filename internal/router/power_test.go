@@ -90,4 +90,21 @@ func TestRankWakeableWorkers(t *testing.T) {
 			t.Fatalf("got (%s, %s), want (claim, free-1)", dec.Action, dec.ProviderID)
 		}
 	})
+
+	t.Run("disabled worker is never claimed or woken even when higher priority or pinned", func(t *testing.T) {
+		dAwake := awake("vps-1", 100, true)
+		dAwake.Disabled = true
+		dSleep := sleeping("vm-1", 110, 0)
+		dSleep.Disabled = true
+		dec := router.Rank(leg, []router.Candidate{dSleep, dAwake, awake("mac-1", 10, true)}, time.Minute, now)
+		if dec.Action != router.Claim || dec.ProviderID != "mac-1" {
+			t.Fatalf("got (%s, %s), want (claim, mac-1)", dec.Action, dec.ProviderID)
+		}
+		pinned := leg
+		pinned.PinnedProvider = "vps-1"
+		dec2 := router.Rank(pinned, []router.Candidate{dAwake}, time.Minute, now)
+		if dec2.Action != router.Wait || len(dec2.Order) != 0 {
+			t.Fatalf("pinned disabled provider got %+v, want Wait with empty Order", dec2)
+		}
+	})
 }

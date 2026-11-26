@@ -378,7 +378,7 @@ func (h *Hub) requiredTrust(project string, j manifest.Job) int {
 func (h *Hub) candidate(ctx context.Context, v *view, p *pview, ld store.LegDetail, now time.Time) (router.Candidate, bool) {
 	c := router.Candidate{
 		ID: p.id, Trust: int(p.info.Trust), Priority: p.info.Priority,
-		Healthy: p.health.Healthy, CooldownUntil: p.health.CooldownUntil,
+		Healthy: p.health.Healthy, Disabled: p.health.Disabled, CooldownUntil: p.health.CooldownUntil,
 		Metered: p.q != nil, Source: sourceFor(p.info, ld.Run),
 	}
 	var offers []router.Platform

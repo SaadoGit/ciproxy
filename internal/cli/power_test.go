@@ -153,3 +153,60 @@ func TestProvidersRemoveFlagAndDynamicOutput(t *testing.T) {
 		t.Fatalf("deleted = %v, want [eph-1 eph-2 busy-1]", deleted)
 	}
 }
+
+func TestProvidersDisableAndEnableFlags(t *testing.T) {
+	var calls []bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/providers/vps-1/disabled" {
+			http.NotFound(w, r)
+			return
+		}
+		var req wire.ProviderDisabledRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		calls = append(calls, req.Disabled)
+		_ = json.NewEncoder(w).Encode(wire.ProviderStatus{
+			ID:       "vps-1",
+			Type:     "worker",
+			Trust:    "private-vm",
+			Priority: 100,
+			Healthy:  true,
+			Disabled: req.Disabled,
+		})
+	}))
+	defer srv.Close()
+
+	t.Setenv("CIPROXY_HOME", t.TempDir())
+	t.Setenv("CIPROXY_HUB_URL", srv.URL)
+	t.Setenv("CIPROXY_TOKEN", "test-token-0")
+
+	var out, errBuf bytes.Buffer
+	if code := Providers([]string{"--disable", "vps-1"}, &out, &errBuf); code != exitOK {
+		t.Fatalf("disable exit %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "disabled") {
+		t.Fatalf("expected disabled status in output, got %q", out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := Providers([]string{"--enable", "vps-1", "--json"}, &out, &errBuf); code != exitOK {
+		t.Fatalf("enable exit %d: %s", code, errBuf.String())
+	}
+	var got []wire.ProviderStatus
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || len(got) != 1 || got[0].Disabled {
+		t.Fatalf("enable --json got %+v (err=%v)", got, err)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := Providers([]string{"--disable", "vps-1", "--enable", "vps-1"}, &out, &errBuf); code == exitOK {
+		t.Fatalf("expected non-zero exit when both --disable and --enable name same provider")
+	}
+
+	if len(calls) != 2 || !calls[0] || calls[1] {
+		t.Fatalf("calls = %v, want [true false]", calls)
+	}
+}
