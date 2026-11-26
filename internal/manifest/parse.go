@@ -152,6 +152,8 @@ func (m *Manifest) validateJob(p *problems, name string, j Job) {
 			df := j.Container.Dockerfile
 			if strings.HasPrefix(df, "/") || strings.Contains(df, `\`) || strings.HasPrefix(df, "~") {
 				p.add(path+".container.dockerfile", "must be a relative path inside the repository")
+			} else if slices.Contains(strings.Split(df, "/"), "..") {
+				p.add(path+".container.dockerfile", "must stay inside the repository")
 			} else {
 				clean := stdpath.Clean(df)
 				if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {

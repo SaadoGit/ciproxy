@@ -73,9 +73,13 @@ func lastUsed(stamp, dir string) time.Time {
 }
 
 // dirSize is the bytes of the files under dir (0 when it does not exist).
-func dirSize(dir string) int64 {
+// It stops early when ctx is cancelled.
+func dirSize(ctx context.Context, dir string) int64 {
 	var total int64
 	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil || d.IsDir() {
 			return nil
 		}
@@ -88,12 +92,31 @@ func dirSize(dir string) int64 {
 }
 
 // entrySize is an entry's directory plus its stamp.
-func entrySize(dir, stamp string) int64 {
-	n := dirSize(dir)
+func entrySize(ctx context.Context, dir, stamp string) int64 {
+	n := dirSize(ctx, dir)
 	if fi, err := os.Lstat(stamp); err == nil {
 		n += fi.Size()
 	}
 	return n
+}
+
+// removeAllWritable removes dir even when it contains read-only directories
+// (such as Go module cache trees with mode 0555).
+func removeAllWritable(dir string) error {
+	err := os.RemoveAll(dir)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, os.ErrPermission) {
+		return err
+	}
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, _ error) error {
+		if d != nil && d.IsDir() {
+			_ = os.Chmod(p, 0o700)
+		}
+		return nil
+	})
+	return os.RemoveAll(dir)
 }
 
 type wsEntry struct {
@@ -114,7 +137,7 @@ func (s *Store) listWorktrees() []wsEntry {
 	wsRoot := filepath.Join(s.root, "ws")
 	projects, _ := os.ReadDir(wsRoot)
 	for _, p := range projects {
-		if !p.IsDir() {
+		if !p.IsDir() || p.Name() == ".trash" {
 			continue
 		}
 		jobs, _ := os.ReadDir(filepath.Join(wsRoot, p.Name()))
@@ -144,7 +167,7 @@ func (s *Store) listCaches() []cacheEntry {
 	root := filepath.Join(s.root, "cache")
 	projects, _ := os.ReadDir(root)
 	for _, p := range projects {
-		if !p.IsDir() {
+		if !p.IsDir() || p.Name() == ".trash" {
 			continue
 		}
 		keys, _ := os.ReadDir(filepath.Join(root, p.Name()))
@@ -177,16 +200,20 @@ func (s *Store) claimSlot(project, job string, n int) bool {
 	return true
 }
 
-// evictWorktree deletes one worktree and its stamp unless its slot is busy.
+// evictWorktree deletes one worktree and its stamp unless its slot is busy or
+// (when cutoff is non-zero) the worktree was used again after the snapshot.
 // The slot is held while the files go, so no Acquire can reuse the index.
-func (s *Store) evictWorktree(ctx context.Context, e wsEntry) (bytes int64, evicted bool, err error) {
+func (s *Store) evictWorktree(ctx context.Context, e wsEntry, cutoff time.Time) (bytes int64, evicted bool, err error) {
 	if !s.claimSlot(e.project, e.job, e.n) {
 		return 0, false, nil
 	}
 	defer s.free(e.project, e.job, e.n, nil)
+	if !cutoff.IsZero() && !lastUsed(e.stamp, e.dir).Before(cutoff) {
+		return 0, false, nil
+	}
 
-	bytes = entrySize(e.dir, e.stamp)
-	if err := os.RemoveAll(e.dir); err != nil {
+	bytes = entrySize(ctx, e.dir, e.stamp)
+	if err := removeAllWritable(e.dir); err != nil {
 		return 0, false, err
 	}
 	_ = os.Remove(e.stamp)
@@ -219,19 +246,37 @@ func (s *Store) removeEmptyParents(e wsEntry) {
 }
 
 // evictCache deletes one cache key directory unless a running job holds it.
-// The check and the delete share the store lock; CacheMounts registers a key
-// under the same lock before it creates the directory.
-func (s *Store) evictCache(e cacheEntry) (bytes int64, evicted bool, err error) {
+// Under the store lock it atomically moves the directory into cache/.trash/
+// and removes the stamp, then releases the lock before measuring and deleting
+// the files so Acquire/Release/CacheMounts on other jobs never stall on disk IO.
+func (s *Store) evictCache(ctx context.Context, e cacheEntry) (bytes int64, evicted bool, err error) {
+	trashRoot := filepath.Join(s.root, "cache", ".trash")
+	_ = os.MkdirAll(trashRoot, 0o755)
+	trashDir := filepath.Join(trashRoot, e.project+"-"+e.key+"-"+strconv.FormatInt(time.Now().UnixNano(), 10))
+
+	var stampBytes int64
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.active[e.project+"/"+e.key] > 0 {
+		s.mu.Unlock()
 		return 0, false, nil
 	}
-	bytes = entrySize(e.dir, e.stamp)
-	if err := os.RemoveAll(e.dir); err != nil {
+	if fi, serr := os.Lstat(e.stamp); serr == nil {
+		stampBytes = fi.Size()
+	}
+	if err := os.Rename(e.dir, trashDir); err != nil {
+		s.mu.Unlock()
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, false, nil
+		}
 		return 0, false, err
 	}
 	_ = os.Remove(e.stamp)
+	s.mu.Unlock()
+
+	bytes = dirSize(ctx, trashDir) + stampBytes
+	if err := removeAllWritable(trashDir); err != nil {
+		return 0, false, err
+	}
 	return bytes, true, nil
 }
 
@@ -250,8 +295,11 @@ func (s *Store) Sweep(ctx context.Context, opt SweepOptions) (SweepReport, error
 		now = s.now()
 	}
 
-	evictWS := func(e wsEntry) bool {
-		b, ok, err := s.evictWorktree(ctx, e)
+	// Clean any leftover cache/.trash from a previously interrupted sweep.
+	_ = removeAllWritable(filepath.Join(s.root, "cache", ".trash"))
+
+	evictWS := func(e wsEntry, cutoff time.Time) bool {
+		b, ok, err := s.evictWorktree(ctx, e, cutoff)
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -277,12 +325,15 @@ func (s *Store) Sweep(ctx context.Context, opt SweepOptions) (SweepReport, error
 				return rep, ctx.Err()
 			}
 			if e.last.Before(cutoff) {
-				evicted[i] = evictWS(e)
+				evicted[i] = evictWS(e, cutoff)
 			}
 		}
 	}
 
-	rep.UsedBytes = dirSize(filepath.Join(s.root, "ws")) + dirSize(filepath.Join(s.root, "cache"))
+	rep.UsedBytes = dirSize(ctx, filepath.Join(s.root, "ws")) + dirSize(ctx, filepath.Join(s.root, "cache"))
+	if ctx.Err() != nil {
+		return rep, ctx.Err()
+	}
 	over := func() bool {
 		if opt.MaxWorkBytes > 0 && rep.UsedBytes > opt.MaxWorkBytes {
 			return true
@@ -320,7 +371,7 @@ func (s *Store) Sweep(ctx context.Context, opt SweepOptions) (SweepReport, error
 				return rep, ctx.Err()
 			}
 			before := rep.ReclaimedBytes
-			if evictWS(e) {
+			if evictWS(e, time.Time{}) {
 				rep.UsedBytes -= rep.ReclaimedBytes - before
 			}
 		}
@@ -341,7 +392,7 @@ func (s *Store) Sweep(ctx context.Context, opt SweepOptions) (SweepReport, error
 			if ctx.Err() != nil {
 				return rep, ctx.Err()
 			}
-			b, ok, err := s.evictCache(e)
+			b, ok, err := s.evictCache(ctx, e)
 			if err != nil {
 				errs = append(errs, err)
 			}

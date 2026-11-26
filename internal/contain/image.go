@@ -43,12 +43,28 @@ func lockImage(ctx context.Context, tag string) (unlock func(), err error) {
 	}
 }
 
+// ImageBuildHooks connects `docker build` to a job's containment journal and
+// lease fence (I6, §6.4).
+type ImageBuildHooks struct {
+	Worker  string
+	Attempt string
+	Journal func(Entry) error
+	Fence   <-chan struct{}
+}
+
 // EnsureImage returns the tag `ciproxy-img/<project>:<sha256(Dockerfile)[:16]>`
 // of the image built from dockerfileRel (a clean relative path inside
 // workspaceDir), building it only when the local daemon does not have it. env
 // is the docker client's environment (nil: the process's own); it must not
 // carry job secrets. Build output is streamed to output when it is non-nil.
 func EnsureImage(ctx context.Context, env []string, project, workspaceDir, dockerfileRel string, output io.Writer) (string, error) {
+	return EnsureImageWith(ctx, env, project, workspaceDir, dockerfileRel, output, ImageBuildHooks{})
+}
+
+// EnsureImageWith is EnsureImage with containment hooks so `docker build` is
+// process-group/Job-Object contained, journaled before execution, and killed
+// cleanly on timeout, cancel or lease fence (I6, §6.4).
+func EnsureImageWith(ctx context.Context, env []string, project, workspaceDir, dockerfileRel string, output io.Writer, hooks ImageBuildHooks) (string, error) {
 	if !projectNameRE.MatchString(project) {
 		return "", fmt.Errorf("contain: image project %q must match [a-z0-9-]+", project)
 	}
@@ -62,8 +78,10 @@ func EnsureImage(ctx context.Context, env []string, project, workspaceDir, docke
 	sum := sha256.Sum256(content)
 	tag := fmt.Sprintf("ciproxy-img/%s:%s", project, hex.EncodeToString(sum[:])[:16])
 
+	buildEnv := env
 	var bin string
 	if env == nil {
+		buildEnv = os.Environ()
 		bin, err = exec.LookPath("docker")
 	} else {
 		bin, err = lookPath("docker", env)
@@ -80,7 +98,7 @@ func EnsureImage(ctx context.Context, env []string, project, workspaceDir, docke
 	// Any inspect failure is a miss: a stopped daemon then fails the build
 	// with its own message.
 	inspect := exec.CommandContext(ctx, bin, "image", "inspect", tag)
-	inspect.Env = env
+	inspect.Env = buildEnv
 	if inspect.Run() == nil {
 		return tag, nil
 	}
@@ -92,16 +110,52 @@ func EnsureImage(ctx context.Context, env []string, project, workspaceDir, docke
 	if err != nil {
 		return "", err
 	}
-	build := exec.CommandContext(ctx, bin, "build", "-t", tag, "-f", filepath.Join(abs, filepath.FromSlash(dockerfileRel)), abs)
-	build.Env = env
-	if output != nil {
-		build.Stdout, build.Stderr = output, output
-	}
-	if err := build.Run(); err != nil {
-		if ctx.Err() != nil {
-			return "", fmt.Errorf("contain: docker build %s: %w", tag, context.Cause(ctx))
-		}
+	p, err := Start(Cmd{
+		Path:    bin,
+		Args:    []string{"docker", "build", "-t", tag, "-f", filepath.Join(abs, filepath.FromSlash(dockerfileRel)), abs},
+		Dir:     abs,
+		Env:     buildEnv,
+		Output:  output,
+		Worker:  hooks.Worker,
+		Attempt: hooks.Attempt,
+		Journal: hooks.Journal,
+	})
+	if err != nil {
 		return "", fmt.Errorf("contain: docker build %s: %w", tag, err)
+	}
+	type waited struct {
+		exit Exit
+		err  error
+	}
+	done := make(chan waited, 1)
+	go func() {
+		e, err := p.Wait()
+		done <- waited{e, err}
+	}()
+	var w waited
+	select {
+	case w = <-done:
+	case <-hooks.Fence:
+		_ = p.Fence()
+		w = <-done
+		return "", fmt.Errorf("contain: docker build %s: fenced", tag)
+	case <-ctx.Done():
+		killed := make(chan error, 1)
+		go func() { killed <- p.Kill() }()
+		select {
+		case <-killed:
+		case <-hooks.Fence:
+			_ = p.Fence()
+			<-killed
+		}
+		w = <-done
+		return "", fmt.Errorf("contain: docker build %s: %w", tag, context.Cause(ctx))
+	}
+	if w.err != nil {
+		return "", fmt.Errorf("contain: docker build %s: %w", tag, w.err)
+	}
+	if w.exit.Code != 0 {
+		return "", fmt.Errorf("contain: docker build %s: exit status %d", tag, w.exit.Code)
 	}
 	return tag, nil
 }

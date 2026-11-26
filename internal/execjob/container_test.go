@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ciproxy/ciproxy/internal/contain"
 	"github.com/ciproxy/ciproxy/internal/manifest"
 	"github.com/ciproxy/ciproxy/internal/wire"
 )
@@ -222,6 +224,40 @@ func TestProjectTag(t *testing.T) {
 		if got := projectTag(in); got != want {
 			t.Errorf("projectTag(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestRun_DockerfileBuildRespectsBudgetAndJournals(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\nif [ \"$1\" = \"image\" ] && [ \"$2\" = \"inspect\" ]; then exit 1; fi\nif [ \"$1\" = \"build\" ]; then sleep 5; exit 0; fi\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	s, _ := newSpec(t, manifest.Job{
+		Container: &manifest.Container{Dockerfile: "Dockerfile"},
+		Run:       []string{"true"},
+	})
+	if err := os.WriteFile(filepath.Join(s.Dir, "Dockerfile"), []byte("FROM scratch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.Timeout = 250 * time.Millisecond
+	journaled := 0
+	s.Journal = func(e contain.Entry) error {
+		if e.PGID != 0 {
+			journaled++
+		}
+		return nil
+	}
+	res, err := Run(context.Background(), s)
+	if err != nil {
+		t.Fatalf("Run returned error instead of timeout outcome: %v", err)
+	}
+	if res.Wire.Outcome != wire.OutcomeTimeout || res.Wire.ExitCode != ExitTimeout {
+		t.Fatalf("result = %+v, want timeout/%d", res.Wire, ExitTimeout)
+	}
+	if journaled == 0 {
+		t.Fatal("docker build did not journal its process group before execution")
 	}
 }
 

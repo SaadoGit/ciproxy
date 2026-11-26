@@ -48,18 +48,19 @@ func DockerDiskUsage(ctx context.Context) (int64, error) {
 }
 
 // DockerPrune removes unused Docker build cache and dangling images, or every
-// unused image when aggressive. Both commands run; their errors are joined.
+// unused image and non-dangling BuildKit cache when aggressive. Both commands
+// run; their errors are joined.
 func DockerPrune(ctx context.Context, aggressive bool) error {
 	bin, err := exec.LookPath("docker")
 	if err != nil {
 		return fmt.Errorf("contain: docker prune: %w", err)
 	}
-	image := "-f"
+	flag := "-f"
 	if aggressive {
-		image = "-af"
+		flag = "-af"
 	}
 	var errs []error
-	for _, args := range [][]string{{"builder", "prune", "-f"}, {"image", "prune", image}} {
+	for _, args := range [][]string{{"builder", "prune", flag}, {"image", "prune", flag}} {
 		if out, err := exec.CommandContext(ctx, bin, args...).CombinedOutput(); err != nil {
 			errs = append(errs, fmt.Errorf("contain: docker %s prune: %w: %s", args[0], err, strings.TrimSpace(string(out))))
 		}

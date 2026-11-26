@@ -46,16 +46,13 @@ func janitorWorker(t *testing.T, opt Options) (*worker, *fakeClock) {
 }
 
 // dockerStubs replaces the docker hooks for the test; the returned counters
-// say how often each ran.
+// say how often usage, dangling prune, and aggressive prune ran.
 func dockerStubs(t *testing.T, usage int64) (usages, prunes *atomic.Int32) {
 	t.Helper()
 	oldUsage, oldPrune, oldAvail := dockerDiskUsage, dockerPrune, dockerAvailable
 	usages, prunes = new(atomic.Int32), new(atomic.Int32)
 	dockerDiskUsage = func(context.Context) (int64, error) { usages.Add(1); return usage, nil }
-	dockerPrune = func(_ context.Context, aggressive bool) error {
-		if !aggressive {
-			t.Error("docker prune: want aggressive")
-		}
+	dockerPrune = func(_ context.Context, _ bool) error {
 		prunes.Add(1)
 		return nil
 	}
@@ -105,7 +102,7 @@ func TestSample_DiskGateHysteresis(t *testing.T) {
 	}
 }
 
-func TestSample_LowDiskSweepsBeforeRefusing(t *testing.T) {
+func TestSample_LowDiskTriggersAsyncSweepAndRecovers(t *testing.T) {
 	var stale string
 	free := func(string) (sysload.Sample, error) {
 		mb := int64(20000)
@@ -117,12 +114,52 @@ func TestSample_LowDiskSweepsBeforeRefusing(t *testing.T) {
 	w, _ := janitorWorker(t, Options{MinFreeDiskGB: 10, Load: free})
 	stale = staleWorktree(t, w.workDir, "example-app", "fast", 1, time.Hour)
 
+	// sample() must not block on disk IO (I6); it reports disk low and queues sweepCh.
 	got := w.sample()
-	if fileExists(stale) {
-		t.Fatal("the stale worktree survived a sweep started by low disk")
+	if got.Accepting || got.Reason != "disk low" {
+		t.Fatalf("first low-disk sample = %+v, want not accepting (disk low)", got)
 	}
+	select {
+	case <-w.sweepCh:
+	default:
+		t.Fatal("low-disk sample did not wake the background janitor")
+	}
+
+	// Once the janitor runs off the sync loop, the next sample recovers cleanly.
+	w.runSweep(context.Background())
+	if fileExists(stale) {
+		t.Fatal("the stale worktree survived the sweep")
+	}
+	got = w.sample()
 	if !got.Accepting || got.Reason != "" || got.DiskFreeMB != 20000 {
-		t.Fatalf("sample after the sweep = %+v, want accepting with the re-read 20000 MB", got)
+		t.Fatalf("sample after the sweep = %+v, want accepting with 20000 MB", got)
+	}
+}
+
+func TestSample_IndependentHysteresisLatches(t *testing.T) {
+	up := true
+	old := dockerAvailable
+	dockerAvailable = func() bool { return up }
+	t.Cleanup(func() { dockerAvailable = old })
+	g := &diskGauge{}
+	// floor 10240 MB, resume 12800 MB; disk sits at 11000 MB (inside band, never below floor)
+	g.mb.Store(11000)
+	w, clk := janitorWorker(t, Options{MinFreeDiskGB: 10, DockerOnly: true, Load: g.load})
+
+	if r := w.request(); !r.Load.Accepting {
+		t.Fatalf("initial sample = %+v, want accepting", r.Load)
+	}
+	// Transient docker outage flips accepting=false with reason "docker unavailable".
+	up = false
+	clk.Advance(dockerEvery + time.Second)
+	if r := w.request(); r.Load.Accepting || r.Load.Reason != "docker unavailable" {
+		t.Fatalf("docker down sample = %+v, want not accepting (docker unavailable)", r.Load)
+	}
+	// When docker recovers, disk was never latched low so accepting MUST return true.
+	up = true
+	clk.Advance(dockerEvery + time.Second)
+	if r := w.request(); !r.Load.Accepting || r.Load.Reason != "" {
+		t.Fatalf("after docker recovery = %+v, want accepting (not wedged by disk band)", r.Load)
 	}
 }
 
@@ -136,44 +173,72 @@ func TestSample_DiskSweepCooldownAndDockerPrune(t *testing.T) {
 	if got := w.sample(); got.Accepting || got.Reason != "disk low" {
 		t.Fatalf("sample = %+v, want not accepting (disk low)", got)
 	}
-	if n := prunes.Load(); n != 1 {
-		t.Fatalf("docker prunes after the first low-disk sample = %d, want 1", n)
+	select {
+	case <-w.sweepCh:
+		w.runSweep(context.Background())
+	default:
+		t.Fatal("first low-disk sample did not wake janitor")
 	}
+	if n := prunes.Load(); n < 1 {
+		t.Fatalf("docker prunes after the first low-disk sweep = %d, want >= 1", n)
+	}
+	// Inside cooldown, sample must not re-wake janitor.
 	clk.Advance(diskSweepCooldown / 2)
 	w.sample()
-	if n := prunes.Load(); n != 1 {
-		t.Fatalf("docker prunes inside the cooldown = %d, want still 1", n)
+	select {
+	case <-w.sweepCh:
+		t.Fatal("sample woke janitor inside diskSweepCooldown")
+	default:
 	}
+	// After cooldown, sample wakes janitor again.
 	clk.Advance(diskSweepCooldown)
 	w.sample()
-	if n := prunes.Load(); n != 2 {
-		t.Fatalf("docker prunes after the cooldown = %d, want 2", n)
+	select {
+	case <-w.sweepCh:
+	default:
+		t.Fatal("sample did not wake janitor after diskSweepCooldown")
 	}
 }
 
 func TestSweep_DockerPruneByCap(t *testing.T) {
 	cases := []struct {
-		name   string
-		docker bool
-		usage  int64
-		prunes int32
-		usages int32
+		name        string
+		docker      bool
+		liveJob     bool
+		usage       int64
+		wantNonAggr int32
+		wantAggr    int32
 	}{
-		{"over the cap", true, 16 << 30, 1, 1},
-		{"at the cap", true, 15 << 30, 0, 1},
-		{"under the cap", true, 3 << 30, 0, 1},
-		{"over the cap without docker", false, 16 << 30, 0, 0},
+		{"over cap idle runs dangling then aggressive", true, false, 16 << 30, 1, 1},
+		{"over cap with live job skips aggressive", true, true, 16 << 30, 1, 0},
+		{"at the cap", true, false, 15 << 30, 0, 0},
+		{"under the cap", true, false, 3 << 30, 0, 0},
+		{"over the cap without docker", false, false, 16 << 30, 0, 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			usages, prunes := dockerStubs(t, c.usage)
+			oldUsage, oldPrune := dockerDiskUsage, dockerPrune
+			t.Cleanup(func() { dockerDiskUsage, dockerPrune = oldUsage, oldPrune })
+			var nonAggr, aggr atomic.Int32
+			dockerDiskUsage = func(context.Context) (int64, error) { return c.usage, nil }
+			dockerPrune = func(_ context.Context, aggressive bool) error {
+				if aggressive {
+					aggr.Add(1)
+				} else {
+					nonAggr.Add(1)
+				}
+				return nil
+			}
 			g := &diskGauge{}
 			g.mb.Store(80000)
 			w, _ := janitorWorker(t, Options{DockerMaxGB: 15, Load: g.load})
 			w.docker.Store(c.docker)
+			if c.liveJob {
+				w.jobs["live-1"] = &job{}
+			}
 			w.runSweep(context.Background())
-			if prunes.Load() != c.prunes || usages.Load() != c.usages {
-				t.Fatalf("prunes %d (want %d), usage queries %d (want %d)", prunes.Load(), c.prunes, usages.Load(), c.usages)
+			if nonAggr.Load() != c.wantNonAggr || aggr.Load() != c.wantAggr {
+				t.Fatalf("nonAggr=%d (want %d), aggr=%d (want %d)", nonAggr.Load(), c.wantNonAggr, aggr.Load(), c.wantAggr)
 			}
 		})
 	}
@@ -187,13 +252,11 @@ func TestSweep_DockerPruneOnLowDiskNeedsDocker(t *testing.T) {
 		w, _ := janitorWorker(t, Options{MinFreeDiskGB: 10, Load: g.load})
 		w.docker.Store(docker)
 		w.runSweep(context.Background())
-		if want := int32(0); docker {
-			want = 1
-			if prunes.Load() != want {
-				t.Errorf("docker up: prunes = %d, want %d", prunes.Load(), want)
-			}
-		} else if prunes.Load() != want {
-			t.Errorf("docker down: prunes = %d, want %d", prunes.Load(), want)
+		if docker && prunes.Load() < 1 {
+			t.Errorf("docker up: prunes = %d, want >= 1", prunes.Load())
+		}
+		if !docker && prunes.Load() != 0 {
+			t.Errorf("docker down: prunes = %d, want 0", prunes.Load())
 		}
 	}
 }

@@ -139,8 +139,12 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 		return Result{}, err
 	}
 	if inContainer {
-		if x.image, err = x.resolveImage(ctx); err != nil {
+		timedOut, err := x.resolveImage(ctx, budget)
+		if err != nil {
 			return Result{}, cancelOr(ctx, err)
+		}
+		if timedOut {
+			return finish(wire.OutcomeTimeout, ExitTimeout)
 		}
 	}
 	for i, entry := range s.Job.Run {
@@ -170,19 +174,35 @@ func useContainer(s Spec) bool {
 }
 
 // resolveImage is the image of the container: the manifest's own, or the one
-// built from its Dockerfile (cached by content). The build runs with the docker
-// client's environment only: the job's variables and secrets never reach it.
-func (x *executor) resolveImage(ctx context.Context) (string, error) {
+// built from its Dockerfile (cached by content). The build runs inside the
+// job's timeout budget, contained and journaled through contain.Start, and
+// with the docker client's environment only: the job's variables and secrets
+// never reach it.
+func (x *executor) resolveImage(ctx context.Context, budget time.Duration) (timedOut bool, err error) {
 	k := x.s.Job.Container
 	if k.Dockerfile == "" {
-		return k.Image, nil
+		x.image = k.Image
+		return false, nil
 	}
+	if x.deadline.IsZero() {
+		x.deadline = time.Now().Add(budget)
+	}
+	bctx, cancel := context.WithDeadline(ctx, x.deadline)
+	defer cancel()
 	project := projectTag(x.s.Project)
-	image, err := contain.EnsureImage(ctx, withoutNames(x.env, x.envNames), project, x.dir, k.Dockerfile, x.log)
+	image, err := contain.EnsureImageWith(bctx, withoutNames(x.env, x.envNames), project, x.dir, k.Dockerfile, x.log,
+		contain.ImageBuildHooks{Worker: x.s.WorkerID, Attempt: x.attempt, Journal: x.s.Journal, Fence: x.s.Fence})
 	if err != nil {
-		return "", fmt.Errorf("execjob: %w", err)
+		if ctx.Err() != nil {
+			return false, cancelOr(ctx, err)
+		}
+		if errors.Is(bctx.Err(), context.DeadlineExceeded) {
+			return true, nil
+		}
+		return false, fmt.Errorf("execjob: %w", err)
 	}
-	return image, nil
+	x.image = image
+	return false, nil
 }
 
 // projectTag maps a manifest project name onto the [a-z0-9-]+ an image tag

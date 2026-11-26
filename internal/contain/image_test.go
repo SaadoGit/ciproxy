@@ -268,7 +268,7 @@ func TestDockerPrune(t *testing.T) {
 		want       []string
 	}{
 		{false, []string{"builder prune -f", "image prune -f"}},
-		{true, []string{"builder prune -f", "image prune -af"}},
+		{true, []string{"builder prune -af", "image prune -af"}},
 	} {
 		bin := fakeDocker(t, "")
 		t.Setenv("PATH", bin)

@@ -128,7 +128,6 @@ const (
 	reasonDiskLow  = "disk low"
 	reasonNoDocker = "docker unavailable"
 	sweepTimeout   = 10 * time.Minute // bound of one janitor sweep
-	gateSweepLimit = 10 * time.Second // bound of the sweep a low-disk sample waits for
 )
 
 var leaseRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
@@ -158,14 +157,17 @@ type worker struct {
 	// Touched by the sync loop only.
 	why      string // why the last sync failed
 	load     wire.WorkerLoad
+	cpuHigh  bool // independent hysteresis latches so one resource never wedges another
+	memLow   bool
+	diskLow  bool
 	dockerAt time.Time
 	// docker is the last probe; the janitor and the job goroutines read it.
 	docker atomic.Bool
 
 	// The janitor (R6-6). sweepMu serializes sweeps; sweepCh wakes the janitor.
-	sweepMu   sync.Mutex
-	lastSweep time.Time // end of the last sweep; guarded by sweepMu
-	sweepCh   chan struct{}
+	sweepMu     sync.Mutex
+	lastSweepNs atomic.Int64 // unix nanos when the last sweep ended
+	sweepCh     chan struct{}
 
 	mu        sync.Mutex // guards what follows
 	session   int64
@@ -512,13 +514,12 @@ func (w *worker) request() wire.SyncRequest {
 // hasDocker is the last Docker probe (request refreshes it every dockerEvery).
 func (w *worker) hasDocker() bool { return w.docker.Load() }
 
-// sample reads the load and decides accepting with hysteresis: not accepting
-// from max_cpu, below min_free_mem_mb or below min_free_disk_gb, accepting
-// again only once the CPU is under 90% of max_cpu and free memory and disk are
-// a quarter above their floors. A docker_only worker also refuses while Docker
-// is down. When the disk is under its floor a sweep runs first, so work is
-// refused only if the disk is still short after it. A failed reading keeps the
-// previous answer.
+// sample reads the load and decides accepting with per-resource hysteresis:
+// CPU, memory, and disk each latch independently so a transient dip in one
+// (or a docker restart) never wedges accepting on another resource's hysteresis
+// band. A docker_only worker also refuses while Docker is down. When the disk
+// is under its floor the background janitor is woken off the sync loop (never
+// stalling the I6 lease heartbeat). A failed reading keeps the previous answer.
 func (w *worker) sample() wire.WorkerLoad {
 	s, err := w.opt.Load(w.workDir)
 	if err != nil {
@@ -528,30 +529,36 @@ func (w *worker) sample() wire.WorkerLoad {
 	minMem := int64(w.opt.MinFreeMemMB)
 	minDisk := int64(w.opt.MinFreeDiskGB) * 1024
 	if minDisk > 0 && s.DiskFreeMB < minDisk {
-		s = w.relieveDisk(s)
+		last := w.lastSweepNs.Load()
+		if last == 0 || w.now().Sub(time.Unix(0, last)) >= diskSweepCooldown {
+			w.triggerSweep()
+		}
 	}
 	// max_cpu 1 turns the CPU check off: the sample never exceeds 1, so
 	// "at or above 1" would refuse work exactly when the host is saturated,
 	// which is not what an operator setting the maximum asks for.
 	cpuOff := w.opt.MaxCPU >= 1
-	cpuBad := !cpuOff && s.CPU >= w.opt.MaxCPU
-	cpuOK := cpuOff || s.CPU < w.opt.MaxCPU*resumeCPU
-	memBad := s.MemFreeMB < minMem
-	memOK := s.MemFreeMB >= minMem+minMem/4
-	diskBad := minDisk > 0 && s.DiskFreeMB < minDisk
-	diskOK := minDisk == 0 || s.DiskFreeMB >= minDisk+minDisk/4
-	dockerBad := w.opt.DockerOnly && !w.hasDocker()
-	acc := w.load.Accepting
-	switch {
-	case cpuBad || memBad || diskBad || dockerBad:
-		acc = false
-	case cpuOK && memOK && diskOK:
-		acc = true
+	if !cpuOff && s.CPU >= w.opt.MaxCPU {
+		w.cpuHigh = true
+	} else if cpuOff || s.CPU < w.opt.MaxCPU*resumeCPU {
+		w.cpuHigh = false
 	}
+	if s.MemFreeMB < minMem {
+		w.memLow = true
+	} else if s.MemFreeMB >= minMem+minMem/4 {
+		w.memLow = false
+	}
+	if minDisk > 0 && s.DiskFreeMB < minDisk {
+		w.diskLow = true
+	} else if minDisk == 0 || s.DiskFreeMB >= minDisk+minDisk/4 {
+		w.diskLow = false
+	}
+	dockerBad := w.opt.DockerOnly && !w.hasDocker()
+	acc := !(w.cpuHigh || w.memLow || w.diskLow || dockerBad)
 	reason := ""
 	switch {
 	case acc:
-	case diskBad || (!diskOK && w.load.Reason == reasonDiskLow):
+	case w.diskLow:
 		reason = reasonDiskLow
 	case dockerBad:
 		reason = reasonNoDocker
@@ -560,25 +567,10 @@ func (w *worker) sample() wire.WorkerLoad {
 	return w.load
 }
 
-// relieveDisk runs a bounded sweep for a sample under the disk floor and
-// returns the reading taken after it. It does nothing when a sweep is already
-// running (the janitor, whose result the next sample sees) or ran less than
-// diskSweepCooldown ago.
-func (w *worker) relieveDisk(s sysload.Sample) sysload.Sample {
-	if !w.sweepMu.TryLock() {
-		return s
-	}
-	defer w.sweepMu.Unlock()
-	if !w.lastSweep.IsZero() && w.now().Sub(w.lastSweep) < diskSweepCooldown {
-		return s
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), gateSweepLimit)
-	defer cancel()
-	w.sweepLocked(ctx)
-	if after, err := w.opt.Load(w.workDir); err == nil {
-		return after
-	}
-	return s
+func (w *worker) hasLiveJobs() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.jobs) > 0
 }
 
 // ---- the janitor (R6-6) ---------------------------------------------------------
@@ -628,10 +620,12 @@ func (w *worker) runSweep(ctx context.Context) {
 }
 
 // sweepLocked evicts worktrees and caches to the limits, then prunes Docker
-// when it is over docker_max_gb or the disk is still under its floor. The
-// caller holds sweepMu.
+// when it is over docker_max_gb or the disk is still under its floor. Dangling
+// prune runs first; aggressive prune (-af) runs only if still over budget AND
+// no jobs are live, so an active multi-step container job never loses its image.
+// The caller holds sweepMu.
 func (w *worker) sweepLocked(ctx context.Context) {
-	defer func() { w.lastSweep = w.now() }()
+	defer func() { w.lastSweepNs.Store(w.now().UnixNano()) }()
 	o := w.opt
 	rep, err := w.ws.Sweep(ctx, workspace.SweepOptions{
 		MaxWorkBytes:     int64(o.MaxWorkGB) << 30,
@@ -645,24 +639,33 @@ func (w *worker) sweepLocked(ctx context.Context) {
 	})
 	pruned := false
 	if w.hasDocker() {
-		over := false
-		if o.DockerMaxGB > 0 {
-			if used, derr := dockerDiskUsage(ctx); derr != nil {
-				w.logf("janitor: docker disk usage: %v", derr)
-			} else {
-				over = used > int64(o.DockerMaxGB)<<30
+		dockerOver := func() bool {
+			if o.DockerMaxGB > 0 {
+				if used, derr := dockerDiskUsage(ctx); derr != nil {
+					w.logf("janitor: docker disk usage: %v", derr)
+				} else if used > int64(o.DockerMaxGB)<<30 {
+					return true
+				}
 			}
-		}
-		if !over && o.MinFreeDiskGB > 0 {
-			if s, lerr := o.Load(w.workDir); lerr == nil {
-				over = s.DiskFreeMB < int64(o.MinFreeDiskGB)*1024
+			if o.MinFreeDiskGB > 0 {
+				if s, lerr := o.Load(w.workDir); lerr == nil && s.DiskFreeMB < int64(o.MinFreeDiskGB)*1024 {
+					return true
+				}
 			}
+			return false
 		}
-		if over {
-			if perr := dockerPrune(ctx, true); perr != nil {
+		if dockerOver() {
+			if perr := dockerPrune(ctx, false); perr != nil {
 				w.logf("janitor: docker prune: %v", perr)
 			} else {
 				pruned = true
+			}
+			if !w.hasLiveJobs() && dockerOver() {
+				if perr := dockerPrune(ctx, true); perr != nil {
+					w.logf("janitor: docker aggressive prune: %v", perr)
+				} else {
+					pruned = true
+				}
 			}
 		}
 	}
@@ -729,6 +732,9 @@ func (w *worker) accept(resp wire.SyncResponse, sent, sentWall time.Time, listed
 			w.gone[id] = true
 		case len(w.jobs) >= w.opt.Slots:
 			w.logf("lease %s: no free slot, it will not run", id)
+			w.gone[id] = true
+		case w.opt.DockerOnly && a.Job.Container == nil:
+			w.logf("lease %s: docker_only worker refuses native-only job", id)
 			w.gone[id] = true
 		default:
 			w.launch(a)

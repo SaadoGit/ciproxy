@@ -151,9 +151,10 @@ func (w *worker) execute(j *job, log io.Writer, outDir string) (execjob.Result, 
 	defer ws.Release()
 	var mounts []contain.Mount
 	hasDocker := w.hasDocker()
-	// A container job with `fallback: native` runs natively on a worker
-	// without Docker: it then has no cache bind mounts either (R6-7).
-	inContainer := a.Job.Container != nil && !(a.Job.Container.Fallback == manifest.ContainerFallbackNative && !hasDocker)
+	// A docker_only worker never falls back to native host execution even if
+	// Docker drops after assignment (R6-7).
+	noDocker := !hasDocker && !w.opt.DockerOnly
+	inContainer := a.Job.Container != nil && !(a.Job.Container.Fallback == manifest.ContainerFallbackNative && noDocker)
 	if inContainer {
 		osName, arch := execjob.HostPlatform()
 		mounts, err = ws.CacheMounts(func(c manifest.CacheDir) (string, error) {
@@ -166,7 +167,7 @@ func (w *worker) execute(j *job, log io.Writer, outDir string) (execjob.Result, 
 	}
 	return execjob.Run(j.runCtx, execjob.Spec{Job: a.Job, Project: a.Project, Attempt: a.LeaseID, ExpectedSHA: a.Commit,
 		Dir: ws.Dir(), OutDir: outDir, Secrets: a.Secrets, Timeout: time.Duration(a.TimeoutS) * time.Second,
-		Log: log, WorkerID: w.opt.ID, CacheMounts: mounts, NoDocker: !hasDocker, Fence: j.fenced,
+		Log: log, WorkerID: w.opt.ID, CacheMounts: mounts, NoDocker: noDocker, Fence: j.fenced,
 		Journal: func(e contain.Entry) error {
 			if e.PGID != 0 {
 				j.running.Store(true)

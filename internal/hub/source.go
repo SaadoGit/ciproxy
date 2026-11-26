@@ -257,6 +257,15 @@ func (h *Hub) readSource(ctx context.Context, run store.Run) (store.SourceReady,
 			if scoped, err = gitx.TreeHash(ctx, repo, commit, j.Paths, j.PathsIgnore); err != nil {
 				return none, nil, err
 			}
+			// A Dockerfile change must invalidate the result cache even when
+			// paths or paths_ignore exclude the Dockerfile path (R6-7).
+			if j.Container != nil && j.Container.Dockerfile != "" {
+				dfHash, err := gitx.TreeHash(ctx, repo, commit, []string{j.Container.Dockerfile}, nil)
+				if err != nil {
+					return none, nil, err
+				}
+				scoped = scoped + "+df:" + dfHash
+			}
 		}
 		ready.Legs = append(ready.Legs, store.NewLeg{ID: h.newID(), Job: j, After: j.After, Cacheable: manifest.Cacheable(j),
 			InputHash: manifest.InputHash(run.Project, j.Name, manifest.JobHash(j), scoped)})

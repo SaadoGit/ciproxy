@@ -210,11 +210,11 @@ func (b *budgetEnv) used(t *testing.T) int64 {
 }
 
 func (b *budgetEnv) wsSize(job string, n int) int64 {
-	return entrySize(b.wsDir(job, n), filepath.Join(b.store.root, "ws", "example-app", job, ".used-"+string(rune('0'+n))))
+	return entrySize(context.Background(), b.wsDir(job, n), filepath.Join(b.store.root, "ws", "example-app", job, ".used-"+string(rune('0'+n))))
 }
 
 func (b *budgetEnv) cacheSize(key string) int64 {
-	return entrySize(cacheKeyDir(b.env, key), filepath.Join(b.store.root, "cache", "example-app", ".used-"+key))
+	return entrySize(context.Background(), cacheKeyDir(b.env, key), filepath.Join(b.store.root, "cache", "example-app", ".used-"+key))
 }
 
 func TestSweep_MaxWorkBytesEvictionOrder(t *testing.T) {
@@ -290,7 +290,7 @@ func TestSweep_MinFreeDiskEvictsUntilFloorHolds(t *testing.T) {
 	const free0 = int64(1_000_000)
 	// The fake volume gains whatever the work directory loses.
 	diskFree := func() (int64, error) {
-		now := dirSize(filepath.Join(b.store.root, "ws")) + dirSize(filepath.Join(b.store.root, "cache"))
+		now := dirSize(context.Background(), filepath.Join(b.store.root, "ws")) + dirSize(context.Background(), filepath.Join(b.store.root, "cache"))
 		return free0 + start - now, nil
 	}
 	// 90 KB back is reached after A/1, D1, D2 and B/0 (about 100 KB): A/0 stays.
