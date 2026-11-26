@@ -14,9 +14,10 @@ import (
 	"github.com/ciproxy/ciproxy/internal/wire"
 )
 
-// Providers is `ciproxy providers [--probe ID] [--set-used ID=MIN] [--json]`:
+// Providers is `ciproxy providers [--probe ID] [--set-used ID=MIN] [--wake ID] [--sleep ID] [--remove ID] [--json]`:
 // health, quota and overage of every provider; --probe asks one provider now;
-// --set-used corrects the minutes the ledger holds for the current period.
+// --set-used corrects the minutes the ledger holds for the current period;
+// --remove deletes a dynamically registered worker provider.
 // --json prints an array of provider objects: all of them, or the ones the
 // flags acted on.
 func Providers(args []string, stdout, stderr io.Writer) int {
@@ -26,6 +27,7 @@ func Providers(args []string, stdout, stderr io.Writer) int {
 	setUsed := set.String("set-used", "", "set the used minutes of provider ID's current period, as `ID=MIN`")
 	wake := set.String("wake", "", "wake power-managed worker provider `ID`")
 	sleep := set.String("sleep", "", "sleep power-managed worker provider `ID`")
+	remove := set.String("remove", "", "remove dynamic worker provider `ID`")
 	asJSON := set.Bool("json", false, "print JSON")
 	pos, code, ok := parseFlags(set, args)
 	if !ok {
@@ -50,6 +52,20 @@ func Providers(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if *remove != "" {
+		if err := c.removeProvider(ctx, *remove); err != nil {
+			return fail(stderr, "providers", err)
+		}
+		if usedID == "" && *probe == "" && *wake == "" && *sleep == "" {
+			if *asJSON {
+				_ = writeJSON(stdout, map[string]string{"removed": *remove})
+			} else {
+				fmt.Fprintf(stdout, "removed provider %s\n", *remove)
+			}
+			return exitOK
+		}
+	}
 
 	var shown []wire.ProviderStatus
 	if usedID != "" {

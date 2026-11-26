@@ -104,17 +104,17 @@ func serveHub(cfg *config.Config, home string, clients []hub.Client, stdout, std
 		redact = append(redact, c.Token)
 	}
 	redact = append(redact, creds...)
-	providers, workerHandler, err := registry.Build(registry.Deps{Config: cfg, Home: home, DB: db, Files: files,
+	providers, workerServer, err := registry.BuildServer(registry.Deps{Config: cfg, Home: home, DB: db, Files: files,
 		Redact: redact, Changed: changed, Log: slog.New(slog.NewTextHandler(stderr, nil))})
 	if err != nil {
 		return err
 	}
-	powerCtrls, err := registry.BuildPower(cfg)
+	powerCtrls, err := registry.BuildPowerWith(cfg, cfg.Client.Hub, cfg.Client.BackupHub)
 	if err != nil {
 		return err
 	}
 	h, err := hub.New(hub.Options{Config: cfg, Home: home, DB: db, Files: files, Clients: clients,
-		Redact: redact, Providers: providers, Power: powerCtrls, WorkerHandler: workerHandler,
+		Redact: redact, Providers: providers, Power: powerCtrls, WorkerServer: workerServer,
 		Logf: logf})
 	if err != nil {
 		return err

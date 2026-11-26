@@ -81,13 +81,13 @@ providers:
 	}
 	tokens := []string{testToken}
 	clock := &offsetClock{}
-	providers, workerHandler, err := registry.Build(registry.Deps{Config: cfg, Home: home, DB: db, Files: files,
+	providers, workerServer, err := registry.BuildServer(registry.Deps{Config: cfg, Home: home, DB: db, Files: files,
 		Redact: tokens, Changed: changed, Clock: clock.Now, Log: slog.New(slog.NewTextHandler(testLogWriter{t}, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
 	h, err := hub.New(hub.Options{Config: cfg, Home: home, DB: db, Files: files, Clients: []hub.Client{{Name: "dev", Token: testToken}}, Redact: tokens,
-		Providers: providers, WorkerHandler: workerHandler, Clock: clock, Logf: t.Logf})
+		Providers: providers, WorkerServer: workerServer, Clock: clock, Logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)
 	}

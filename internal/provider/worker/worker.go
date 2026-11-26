@@ -66,8 +66,10 @@ type Options struct {
 
 // Server serves the worker routes and backs every worker adapter.
 type Server struct {
-	opt    Options
-	tokens []tokenEntry
+	opt Options
+
+	tokenMu sync.RWMutex
+	tokens  []tokenEntry
 
 	mu   sync.Mutex
 	held map[string]*waiter // provider ID → its one held sync
@@ -147,12 +149,50 @@ func (s *Server) auth(r *http.Request) (string, bool) {
 	}
 	sum := sha256.Sum256([]byte(tok))
 	match := ""
+	s.tokenMu.RLock()
 	for _, t := range s.tokens {
 		if subtle.ConstantTimeCompare(sum[:], t.sum[:]) == 1 {
 			match = t.provider
 		}
 	}
+	s.tokenMu.RUnlock()
 	return match, match != ""
+}
+
+// AuthRequest authenticates a worker bearer token from r and returns its
+// provider ID (R6-8).
+func (s *Server) AuthRequest(r *http.Request) (string, bool) {
+	return s.auth(r)
+}
+
+// AddWorkerTokenHash registers a dynamic worker's token hash live, replacing
+// any prior hash registered for providerID (R6-8).
+func (s *Server) AddWorkerTokenHash(providerID string, sum [sha256.Size]byte) {
+	s.tokenMu.Lock()
+	kept := s.tokens[:0]
+	for _, t := range s.tokens {
+		if t.provider != providerID {
+			kept = append(kept, t)
+		}
+	}
+	s.tokens = append(kept, tokenEntry{sum: sum, provider: providerID})
+	s.tokenMu.Unlock()
+}
+
+// RemoveWorker revokes all token entries for providerID and releases any held
+// sync request (R6-8).
+func (s *Server) RemoveWorker(providerID string) {
+	s.tokenMu.Lock()
+	kept := s.tokens[:0]
+	for _, t := range s.tokens {
+		if t.provider != providerID {
+			kept = append(kept, t)
+		}
+	}
+	clear(s.tokens[len(kept):])
+	s.tokens = kept
+	s.tokenMu.Unlock()
+	s.releaseHeld(providerID)
 }
 
 // hold registers the caller as its provider's held sync, releasing the one

@@ -462,6 +462,15 @@ func (c *hubClient) power(ctx context.Context, provider, action string) (wire.Pr
 	return out, err
 }
 
+func (c *hubClient) removeProvider(ctx context.Context, provider string) error {
+	resp, err := c.do(ctx, call{method: http.MethodDelete, path: "/v1/providers/" + url.PathEscape(provider), timeout: callTimeout})
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.Body.Close()
+}
+
 // logChunk is one answer of the log route (§5.5).
 type logChunk struct {
 	Data     []byte

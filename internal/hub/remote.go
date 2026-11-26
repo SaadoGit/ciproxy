@@ -110,7 +110,8 @@ func (h *Hub) ensureSource(run store.Run, providerID string) (store.Run, bool) {
 		run.RemoteJSON = noRemoteFacts
 		return run, true
 	}
-	need, key := h.infos[providerID].Ref, sourceKey(run.ID)
+	info, _ := h.providerInfo(providerID)
+	need, key := info.Ref, sourceKey(run.ID)
 	h.attMu.Lock()
 	defer h.attMu.Unlock()
 	if h.running[key] { // the attempt table also holds source tasks, keyed apart
