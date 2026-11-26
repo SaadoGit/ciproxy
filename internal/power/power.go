@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -41,8 +42,25 @@ type Controller interface {
 // shorter deadline.
 const commandTimeout = 60 * time.Second
 
+// Options configures cloud API access and ephemeral cloud-init rendering for
+// NewWith (R6-8). All fields are optional for `mode: stop` OCI/Azure/Command.
+type Options struct {
+	WorkerID     string                           // label/tag value for ciproxy-worker=<id>
+	Resolve      func(ref string) (string, error) // resolves api_token, tailscale_auth_key, worker_token_ref
+	WorkerToken  func() (string, error)           // fallback worker bearer token resolver for ephemeral cloud-init
+	HubURL       string                           // default hub URL when cfg.HubURL is empty
+	BackupHubURL string                           // optional default backup hub URL
+	HTTPClient   *http.Client                     // optional HTTP client for REST drivers (tests)
+}
+
 // New constructs a Controller from validated config.Power.
 func New(cfg config.Power) (Controller, error) {
+	return NewWith(cfg, Options{})
+}
+
+// NewWith constructs a Controller with secret-resolution and ephemeral options (R6-8).
+func NewWith(cfg config.Power, opt Options) (Controller, error) {
+	_ = opt
 	switch cfg.Driver {
 	case config.PowerDriverOCI:
 		if cfg.InstanceID == "" {
