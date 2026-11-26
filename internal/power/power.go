@@ -60,9 +60,18 @@ func New(cfg config.Power) (Controller, error) {
 
 // NewWith constructs a Controller with secret-resolution and ephemeral options (R6-8).
 func NewWith(cfg config.Power, opt Options) (Controller, error) {
-	_ = opt
+	mode := cfg.Mode
+	if mode == "" {
+		mode = config.PowerModeStop
+	}
+	if mode != config.PowerModeStop && mode != config.PowerModeEphemeral {
+		return nil, fmt.Errorf("power: unknown mode %q", cfg.Mode)
+	}
 	switch cfg.Driver {
 	case config.PowerDriverOCI:
+		if mode == config.PowerModeEphemeral {
+			return newOCIEphemeralController(cfg, opt)
+		}
 		if cfg.InstanceID == "" {
 			return nil, errors.New("power: oci: instance_id is required")
 		}
@@ -73,7 +82,12 @@ func NewWith(cfg config.Power, opt Options) (Controller, error) {
 			profile:    cfg.Profile,
 			configFile: cfg.ConfigFile,
 		}, nil
+	case config.PowerDriverHetzner:
+		return newHetznerController(cfg, opt)
 	case config.PowerDriverAzure:
+		if mode == config.PowerModeEphemeral {
+			return nil, errors.New("power: azure: ephemeral mode is not supported")
+		}
 		if cfg.ResourceGroup == "" || cfg.VMName == "" {
 			return nil, errors.New("power: azure: resource_group and vm_name are required")
 		}
@@ -84,6 +98,9 @@ func NewWith(cfg config.Power, opt Options) (Controller, error) {
 			vmName:        cfg.VMName,
 		}, nil
 	case config.PowerDriverCommand:
+		if mode == config.PowerModeEphemeral {
+			return nil, errors.New("power: command: ephemeral mode is not supported")
+		}
 		if len(cfg.WakeCmd) == 0 || cfg.WakeCmd[0] == "" || len(cfg.SleepCmd) == 0 || cfg.SleepCmd[0] == "" {
 			return nil, errors.New("power: command: wake_cmd and sleep_cmd are required")
 		}
@@ -219,7 +236,7 @@ func parseOCIState(s string) State {
 		return StateRunning
 	case "PROVISIONING", "STARTING":
 		return StateStarting
-	case "STOPPING":
+	case "STOPPING", "TERMINATING":
 		return StateStopping
 	case "STOPPED":
 		return StateStopped
