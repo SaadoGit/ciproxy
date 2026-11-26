@@ -202,7 +202,7 @@ const (
 		"raw_input_offset, public_log_bytes, log_complete, artifacts_state, reserved_min, " +
 		"reserved_period_start, billed_min, billed_estimated, exit_code, created_at, started_at, finished_at"
 	workerCols = "provider_id, boot_id, session_epoch, version, os, arch, docker, tags_json, slots, accepting, " +
-		"cpu, mem_free_mb, disk_free_mb, last_seen_at"
+		"cpu, mem_free_mb, disk_free_mb, last_seen_at, docker_only, reject_reason"
 	healthCols = "provider_id, healthy, cooldown_until, cooldown_class, consecutive_failures, last_error, " +
 		"last_probe_at, last_ok_at, status_json"
 	quotaCols = "provider_id, period_start, period_end, limit_min, used_min, reserved_min, adjusted_at"
@@ -357,7 +357,8 @@ func scanWorker(scan func(...any) error) (Worker, error) {
 	var cpu sql.NullFloat64
 	var mem, disk, seen sql.NullInt64
 	if err := scan(&w.ProviderID, &w.BootID, &w.SessionEpoch, &w.Version, &w.Caps.OS, &w.Caps.Arch,
-		&w.Caps.Docker, &tags, &w.Caps.Slots, &w.Load.Accepting, &cpu, &mem, &disk, &seen); err != nil {
+		&w.Caps.Docker, &tags, &w.Caps.Slots, &w.Load.Accepting, &cpu, &mem, &disk, &seen,
+		&w.Caps.DockerOnly, &w.Load.Reason); err != nil {
 		return Worker{}, err
 	}
 	if err := json.Unmarshal([]byte(tags), &w.Caps.Tags); err != nil {
