@@ -61,10 +61,14 @@ func TestBuild_WorkersInConfigOrderWithHandler(t *testing.T) {
 	}
 }
 
-func TestBuild_NoWorkersNoHandler(t *testing.T) {
-	ps, h, err := Build(deps(t, "{}\n", nil))
-	if err != nil || h != nil || len(ps) != 0 {
-		t.Fatalf("Build = %v, %v, %v", ps, h, err)
+func TestBuildServer_AlwaysConstructsWorkerServer(t *testing.T) {
+	ps, srv, err := BuildServer(deps(t, "{}\n", nil))
+	if err != nil || srv == nil || len(ps) != 0 {
+		t.Fatalf("BuildServer = %v, %v, %v; want empty providers and non-nil server", ps, srv, err)
+	}
+	ps2, h, err := Build(deps(t, "{}\n", nil))
+	if err != nil || h == nil || len(ps2) != 0 {
+		t.Fatalf("Build = %v, %v, %v; want empty providers and non-nil handler", ps2, h, err)
 	}
 }
 
@@ -88,7 +92,7 @@ providers:
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if h != nil || len(ps) != 1 || ps[0].Info().Type != "codemagic" {
+	if h == nil || len(ps) != 1 || ps[0].Info().Type != "codemagic" {
 		t.Fatalf("providers = %v, handler %v", ps, h)
 	}
 	creds, err := Credentials(d.Config)
@@ -107,5 +111,27 @@ func TestBuild_GitHubActions(t *testing.T) {
 	ps, _, err := Build(d)
 	if err != nil || len(ps) != 1 || ps[0].Info().Type != "github-actions" || ps[0].Info().Ref != provider.RefReachable {
 		t.Fatalf("Build = %v, %v", ps, err)
+	}
+}
+
+func TestBuildPowerWith(t *testing.T) {
+	d := deps(t, `providers:
+  - id: vm-1
+    type: worker
+    trust: private-vm
+    priority: 100
+    token: "env:W1"
+    power:
+      driver: command
+      wake_cmd: ["echo", "wake"]
+      sleep_cmd: ["echo", "sleep"]
+`, map[string]string{"W1": "worker-token-one"})
+	ctrls, err := BuildPowerWith(d.Config, "http://hub.example.internal:7878", "http://standby.example.internal:7878")
+	if err != nil {
+		t.Fatalf("BuildPowerWith: %v", err)
+	}
+	ctrl := ctrls["vm-1"]
+	if ctrl == nil || ctrl.Driver() != config.PowerDriverCommand {
+		t.Fatalf("ctrl = %v, want command controller", ctrl)
 	}
 }

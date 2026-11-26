@@ -1,9 +1,12 @@
 package wire
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"unicode"
+
+	"github.com/ciproxy/ciproxy/internal/manifest"
 )
 
 // Client ↔ hub DTOs (§5.1). Times are unix seconds on the hub's clock; 0
@@ -170,12 +173,14 @@ type ProviderStatus struct {
 	Quota               *QuotaStatus `json:"quota,omitempty"`     // nil = unmetered
 	Worker              *WorkerState `json:"worker,omitempty"`    // worker providers only
 	Power               *PowerStatus `json:"power,omitempty"`     // power-managed worker providers only (R6-4)
+	Dynamic             bool         `json:"dynamic,omitempty"`   // registered dynamically via POST /v1/providers (R6-8)
 }
 
-// PowerStatus is the hub's runtime view of a power-managed worker (R6-4).
+// PowerStatus is the hub's runtime view of a power-managed worker (R6-4, R6-8).
 type PowerStatus struct {
 	Driver        string `json:"driver"`
-	State         string `json:"state"` // unknown | stopped | starting | running | stopping
+	Mode          string `json:"mode,omitempty"` // stop | ephemeral (R6-8)
+	State         string `json:"state"`          // unknown | stopped | starting | running | stopping
 	IdleTimeoutS  int64  `json:"idle_timeout_s"`
 	WakePenalty   int    `json:"wake_penalty,omitempty"`
 	IdleSince     int64  `json:"idle_since,omitempty"`
@@ -186,6 +191,22 @@ type PowerStatus struct {
 // PowerRequest is the body of POST /v1/providers/{id}/power (R6-4).
 type PowerRequest struct {
 	Action string `json:"action"` // wake | sleep | status
+}
+
+// CreateProviderRequest is the body of POST /v1/providers (R6-8).
+// Registers a dynamic worker provider live without restarting the hub.
+type CreateProviderRequest struct {
+	ID       string              `json:"id"`
+	Trust    manifest.TrustLevel `json:"trust,omitempty"`    // private-vm (default) | local
+	Priority int                 `json:"priority,omitempty"` // default 90
+	Power    json.RawMessage     `json:"power,omitempty"`    // optional JSON config.Power
+}
+
+// CreateProviderResponse answers POST /v1/providers (R6-8).
+// Token is the one-time generated worker bearer token; it is never returned again.
+type CreateProviderResponse struct {
+	Provider ProviderStatus `json:"provider"`
+	Token    string         `json:"token"`
 }
 
 // QuotaStatus is the ledger row of the current period. Overage is

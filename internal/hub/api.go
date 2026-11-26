@@ -39,9 +39,12 @@ func (h *Hub) Handler() http.Handler {
 	mux.Handle("GET /v1/runs/{id}/legs/{job}/artifacts/{path...}", c(h.handleArtifact))
 	mux.Handle("GET /v1/status", c(h.handleStatus))
 	mux.Handle("GET /v1/snapshot", c(h.handleSnapshot))
+	mux.Handle("POST /v1/providers", c(h.handleCreateProvider))
+	mux.Handle("DELETE /v1/providers/{id}", c(h.handleDeleteProvider))
 	mux.Handle("POST /v1/providers/{id}/probe", c(h.handleProbe))
 	mux.Handle("POST /v1/providers/{id}/usage", c(h.handleUsage))
 	mux.Handle("POST /v1/providers/{id}/power", c(h.handlePower))
+	mux.HandleFunc("GET /v1/worker-binary/{os}/{arch}", h.handleWorkerBinary)
 	if wh := h.opt.WorkerHandler; wh != nil { // does its own worker-token auth
 		mux.Handle("POST /v1/worker/sync", wh)
 		mux.Handle("/v1/leases/", wh)
@@ -101,21 +104,31 @@ func clientName(ctx context.Context) string {
 	return name
 }
 
+// authClient checks the request's Bearer token against hub.clients in constant
+// time and returns the matching client name.
+func (h *Hub) authClient(r *http.Request) (string, bool) {
+	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	who := -1
+	for i, c := range h.opt.Clients {
+		who = subtle.ConstantTimeSelect(subtle.ConstantTimeCompare([]byte(tok), []byte(c.Token)), i, who)
+	}
+	if !ok || tok == "" || who < 0 {
+		return "", false
+	}
+	return h.opt.Clients[who].Name, true
+}
+
 // client wraps a client route: bearer token compared in constant time
 // against every client token (§5.1), errors written as wire.ErrorBody. The
 // matching client's name rides in the request context (clientName).
 func (h *Hub) client(fn func(http.ResponseWriter, *http.Request) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		who := -1
-		for i, c := range h.opt.Clients {
-			who = subtle.ConstantTimeSelect(subtle.ConstantTimeCompare([]byte(tok), []byte(c.Token)), i, who)
-		}
-		if !ok || tok == "" || who < 0 {
+		name, ok := h.authClient(r)
+		if !ok {
 			writeErr(w, http.StatusUnauthorized, wire.CodeUnauthorized, "missing or wrong client token")
 			return
 		}
-		r = r.WithContext(context.WithValue(r.Context(), clientKey{}, h.opt.Clients[who].Name))
+		r = r.WithContext(context.WithValue(r.Context(), clientKey{}, name))
 		err := fn(w, r)
 		var ae *apiError
 		switch {
@@ -435,14 +448,19 @@ func (h *Hub) providerReply(w http.ResponseWriter, ctx context.Context, id strin
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, providerView(v.byID[id]))
+	p := v.byID[id]
+	if p == nil {
+		return errorf(http.StatusNotFound, wire.CodeNotFound, "no provider %q", id)
+	}
+	writeJSON(w, http.StatusOK, providerView(p))
 	return nil
 }
 
 func (h *Hub) knownProvider(r *http.Request) (provider.Provider, error) {
-	p := h.providers[r.PathValue("id")]
+	id := r.PathValue("id")
+	p := h.provider(id)
 	if p == nil {
-		return nil, errorf(http.StatusNotFound, wire.CodeNotFound, "no provider %q", r.PathValue("id"))
+		return nil, errorf(http.StatusNotFound, wire.CodeNotFound, "no provider %q", id)
 	}
 	return p, nil
 }
@@ -468,7 +486,7 @@ func (h *Hub) handleUsage(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	id := r.PathValue("id")
-	c := h.pcfg[id]
+	c := h.providerCfg(id)
 	if c == nil || c.Quota == nil || in.UsedMin < 0 {
 		return errorf(http.StatusBadRequest, wire.CodeInvalid, "provider %s is unmetered, or used_min is negative", id)
 	}
@@ -528,7 +546,7 @@ func providerView(p *pview) wire.ProviderStatus {
 	out := wire.ProviderStatus{ID: p.id, Type: p.info.Type, Trust: trustName(p.info.Trust), Priority: p.info.Priority,
 		Healthy: hl.Healthy, CooldownUntil: unixOf(hl.CooldownUntil), CooldownClass: hl.CooldownClass,
 		ConsecutiveFailures: hl.ConsecutiveFailures, LastError: hl.LastError, LastProbeAt: unixOf(hl.LastProbeAt),
-		LastOKAt: unixOf(hl.LastOKAt), LiveAttempts: p.live, Detail: p.status.Detail}
+		LastOKAt: unixOf(hl.LastOKAt), LiveAttempts: p.live, Detail: p.status.Detail, Dynamic: p.dynamic}
 	if w := p.worker; w != nil {
 		out.Platforms = []string{w.Caps.OS + "/" + w.Caps.Arch}
 		out.Worker = &wire.WorkerState{BootID: w.BootID, SessionEpoch: w.SessionEpoch, Version: w.Version,

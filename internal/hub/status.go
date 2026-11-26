@@ -114,7 +114,7 @@ func (o *outbox) target(project string) (*statusTarget, error) {
 		}
 		return nil, nil
 	}
-	c := h.pcfg[id]
+	c := h.providerCfg(id)
 	if c == nil || c.Projects[project].Repo == "" {
 		return nil, fmt.Errorf("commit_status.provider %q has no repository for project %s", id, project)
 	}

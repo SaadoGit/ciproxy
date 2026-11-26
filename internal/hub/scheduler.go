@@ -170,16 +170,17 @@ func (h *Hub) commit(what string, err error) bool {
 
 // pview is one provider as one scheduler pass sees it.
 type pview struct {
-	id     string
-	info   provider.Info
-	cfg    *config.Provider // nil: not in config (unmetered, default concurrency)
-	health store.ProviderHealth
-	status provider.Status
-	worker *store.Worker // worker-backed providers only; nil until the first sync
-	power  *wire.PowerStatus
-	live   int
-	q      *store.ProviderQuota // metered providers: the current period's row
-	period store.QuotaPeriod
+	id      string
+	info    provider.Info
+	cfg     *config.Provider // nil: not in config (unmetered, default concurrency)
+	dynamic bool             // registered dynamically via POST /v1/providers (R6-8)
+	health  store.ProviderHealth
+	status  provider.Status
+	worker  *store.Worker // worker-backed providers only; nil until the first sync
+	power   *wire.PowerStatus
+	live    int
+	q       *store.ProviderQuota // metered providers: the current period's row
+	period  store.QuotaPeriod
 }
 
 type view struct {
@@ -194,6 +195,7 @@ type estBasis struct {
 }
 
 func (h *Hub) loadView(ctx context.Context, now time.Time) (*view, error) {
+	snaps := h.providerSnapshot()
 	health, err := h.db.ProviderHealthRows(ctx)
 	if err != nil {
 		return nil, err
@@ -207,8 +209,9 @@ func (h *Hub) loadView(ctx context.Context, now time.Time) (*view, error) {
 		return nil, err
 	}
 	v := &view{byID: map[string]*pview{}, est: map[[3]string]estBasis{}}
-	for _, id := range h.order {
-		p := &pview{id: id, info: h.infos[id], cfg: h.pcfg[id], live: counts[id],
+	for _, s := range snaps {
+		id := s.id
+		p := &pview{id: id, info: s.info, cfg: s.cfg, dynamic: s.dynamic, live: counts[id],
 			health: store.ProviderHealth{ProviderID: id, Healthy: true}}
 		for _, r := range health {
 			if r.ProviderID == id {
@@ -406,6 +409,8 @@ func (h *Hub) candidate(ctx context.Context, v *view, p *pview, ld store.LegDeta
 			case pstate == power.StateStopping || pstate == power.StateStarting || pstate == power.StateStopped || !fresh:
 				c.FreeNow = false
 				c.NeedsWake = true
+			case h.powerPastMaxUptime(p.id, now):
+				c.FreeNow = false
 			default:
 				c.FreeNow = p.worker.Load.Accepting && p.live < p.worker.Caps.Slots
 			}

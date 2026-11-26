@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/ciproxy/ciproxy/internal/config"
 	"github.com/ciproxy/ciproxy/internal/wire"
 )
 
@@ -291,7 +292,14 @@ func printProviders(w io.Writer, ps []wire.ProviderStatus, detail bool) {
 			extra = strings.TrimSpace(fmt.Sprintf("worker %s/%s %s seen %s %s", p.Worker.Caps.OS, p.Worker.Caps.Arch, load, stamp(p.Worker.LastSeenAt), extra))
 		}
 		if pw := p.Power; pw != nil {
-			extra = strings.TrimSpace(fmt.Sprintf("power %s (%s) %s", pw.State, pw.Driver, extra))
+			driver := pw.Driver
+			if pw.Mode != "" && pw.Mode != config.PowerModeStop {
+				driver += "/" + pw.Mode
+			}
+			extra = strings.TrimSpace(fmt.Sprintf("power %s (%s) %s", pw.State, driver, extra))
+		}
+		if p.Dynamic {
+			extra = strings.TrimSpace("dynamic " + extra)
 		}
 		fmt.Fprintf(tw, "  %s\t%s\t%s\tprio %d\t%s\tlive %d\t%s\t%s\n", p.ID, p.Type, p.Trust, p.Priority, health, p.LiveAttempts, quota, extra)
 	}

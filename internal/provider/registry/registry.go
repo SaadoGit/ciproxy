@@ -38,8 +38,20 @@ type Deps struct {
 }
 
 // Build returns one provider per config entry, in config order, and the
-// handler of the worker routes (nil when no worker is configured).
+// handler of the worker routes.
 func Build(d Deps) ([]provider.Provider, http.Handler, error) {
+	out, srv, err := BuildServer(d)
+	if err != nil {
+		return nil, nil, err
+	}
+	return out, srv.Handler(), nil
+}
+
+// BuildServer returns one provider per config entry, in config order, and the
+// worker.Server backing both static and dynamically registered workers (R6-8).
+// A *worker.Server is always constructed even when config.yaml has no static
+// worker entries so POST /v1/providers can register workers live.
+func BuildServer(d Deps) ([]provider.Provider, *worker.Server, error) {
 	cfg := d.Config
 	tokens := map[string]string{}
 	for _, e := range cfg.Providers {
@@ -56,25 +68,22 @@ func Build(d Deps) ([]provider.Provider, http.Handler, error) {
 		tokens[tok] = e.ID
 	}
 
-	var srv *worker.Server
-	if len(tokens) > 0 {
-		redact := append([]string(nil), d.Redact...)
-		for tok := range tokens {
-			redact = append(redact, tok)
-		}
-		srv = worker.NewServer(worker.Options{
-			DB:        d.DB,
-			Files:     d.Files,
-			ReposDir:  filepath.Join(d.Home, "repos"),
-			Tokens:    tokens,
-			Secret:    func(name string) (string, error) { return resolveSecret(cfg, name) },
-			Redact:    redact,
-			Retention: cfg.Retention,
-			Clock:     d.Clock,
-			Changed:   d.Changed,
-			Log:       d.Log,
-		})
+	redact := append([]string(nil), d.Redact...)
+	for tok := range tokens {
+		redact = append(redact, tok)
 	}
+	srv := worker.NewServer(worker.Options{
+		DB:        d.DB,
+		Files:     d.Files,
+		ReposDir:  filepath.Join(d.Home, "repos"),
+		Tokens:    tokens,
+		Secret:    func(name string) (string, error) { return resolveSecret(cfg, name) },
+		Redact:    redact,
+		Retention: cfg.Retention,
+		Clock:     d.Clock,
+		Changed:   d.Changed,
+		Log:       d.Log,
+	})
 
 	var out []provider.Provider
 	for _, e := range cfg.Providers {
@@ -103,10 +112,7 @@ func Build(d Deps) ([]provider.Provider, http.Handler, error) {
 			return nil, nil, fmt.Errorf("providers[%s]: unknown type %q", e.ID, e.Type)
 		}
 	}
-	if srv == nil {
-		return out, nil, nil
-	}
-	return out, srv.Handler(), nil
+	return out, srv, nil
 }
 
 // Credentials resolves every credential the hub holds for providers and
@@ -132,6 +138,13 @@ func Credentials(cfg *config.Config) ([]string, error) {
 				return nil, err
 			}
 		}
+		if e.Power != nil {
+			for field, ref := range map[string]string{"api_token": e.Power.APIToken, "tailscale_auth_key": e.Power.TailscaleAuthKey} {
+				if err := add(fmt.Sprintf("providers[%s].power.%s", e.ID, field), ref); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	for name, p := range cfg.Projects {
 		if err := add("projects."+name+".remote.token", p.Remote.Token); err != nil {
@@ -151,14 +164,29 @@ func resolveSecret(cfg *config.Config, name string) (string, error) {
 }
 
 // BuildPower constructs a power.Controller for every worker provider with a
-// configured power block (R6-4).
+// configured power block (R6-4, R6-8).
 func BuildPower(cfg *config.Config) (map[string]power.Controller, error) {
+	return BuildPowerWith(cfg, cfg.Client.Hub, cfg.Client.BackupHub)
+}
+
+// BuildPowerWith constructs a power.Controller for every worker provider with a
+// configured power block, passing hub URLs and secret resolvers for cloud REST
+// and ephemeral cloud-init drivers (R6-8).
+func BuildPowerWith(cfg *config.Config, hubURL, backupHubURL string) (map[string]power.Controller, error) {
 	out := map[string]power.Controller{}
 	for _, e := range cfg.Providers {
 		if e.Power == nil {
 			continue
 		}
-		ctrl, err := power.New(*e.Power)
+		tokRef := e.Token
+		opt := power.Options{
+			WorkerID:     e.ID,
+			Resolve:      cfg.Resolve,
+			WorkerToken:  func() (string, error) { return cfg.Resolve(tokRef) },
+			HubURL:       hubURL,
+			BackupHubURL: backupHubURL,
+		}
+		ctrl, err := power.NewWith(*e.Power, opt)
 		if err != nil {
 			return nil, fmt.Errorf("providers[%s].power: %w", e.ID, err)
 		}

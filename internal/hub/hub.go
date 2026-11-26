@@ -22,6 +22,7 @@ import (
 	"github.com/ciproxy/ciproxy/internal/fsstore"
 	"github.com/ciproxy/ciproxy/internal/power"
 	"github.com/ciproxy/ciproxy/internal/provider"
+	"github.com/ciproxy/ciproxy/internal/provider/worker"
 	"github.com/ciproxy/ciproxy/internal/quota"
 	"github.com/ciproxy/ciproxy/internal/scrub"
 	"github.com/ciproxy/ciproxy/internal/store"
@@ -64,6 +65,15 @@ type Options struct {
 	// Power maps worker provider IDs to optional on-demand wake/sleep
 	// controllers (R6-4).
 	Power map[string]power.Controller
+	// PowerFactory constructs a power.Controller for dynamically registered
+	// worker providers (R6-8). When nil, power.NewWith is used with the hub's
+	// home-aware secret resolver and client hub URLs.
+	PowerFactory func(id string, pw config.Power) (power.Controller, error)
+	// WorkerServer backs live worker registration/revocation (POST/DELETE
+	// /v1/providers) and worker-token auth on GET /v1/worker-binary (R6-8).
+	// When set and WorkerHandler is nil, WorkerHandler defaults to
+	// WorkerServer.Handler().
+	WorkerServer *worker.Server
 	// WorkerHandler serves POST /v1/worker/sync and /v1/leases/… and does its
 	// own worker-token auth; nil makes those routes 404.
 	WorkerHandler http.Handler
@@ -91,18 +101,28 @@ func (o Options) clientTokens() []string {
 
 // Hub is the control plane. Build it with New, then Start it.
 type Hub struct {
-	opt        Options
-	cfg        *config.Config
-	db         *store.DB
-	files      *fsstore.Store
-	clock      Clock
-	logf       func(string, ...any)
-	red        *scrub.Redactor
+	opt   Options
+	cfg   *config.Config
+	db    *store.DB
+	files *fsstore.Store
+	clock Clock
+	logf  func(string, ...any)
+	red   *scrub.Redactor
+
+	// provMu guards the live provider registry (R6-8). Never held across
+	// SQLite, network, git, or power CLI IO (W5); never nested with powerMu.
+	provMu     sync.RWMutex
 	providers  map[string]provider.Provider
-	infos      map[string]provider.Info    // cached at New: the scheduler never calls an adapter (I2)
-	order      []string                    // provider IDs in Options order
+	infos      map[string]provider.Info    // cached at registration: the scheduler never calls an adapter (I2)
+	order      []string                    // provider IDs in registration order
 	pcfg       map[string]*config.Provider // config entry by ID; nil when absent
 	powerCtrls map[string]power.Controller
+	dynamic    map[string]bool // true for providers registered dynamically via POST /v1/providers
+
+	// adminMu serializes live provider create/delete admin mutations so
+	// concurrent API calls cannot race on SQLite, secret files, or registries.
+	// Never acquired by the scheduler or attempt runners (W5).
+	adminMu sync.Mutex
 
 	ids idGen
 
@@ -138,6 +158,9 @@ func New(opt Options) (*Hub, error) {
 	if opt.Logf == nil {
 		opt.Logf = func(string, ...any) {}
 	}
+	if opt.WorkerServer != nil && opt.WorkerHandler == nil {
+		opt.WorkerHandler = opt.WorkerServer.Handler()
+	}
 	red, err := scrub.New(append(opt.clientTokens(), opt.Redact...)...)
 	if err != nil {
 		return nil, fmt.Errorf("hub: redactor: %w", err)
@@ -145,7 +168,7 @@ func New(opt Options) (*Hub, error) {
 	h := &Hub{
 		opt: opt, cfg: opt.Config, db: opt.DB, files: opt.Files, clock: opt.Clock, logf: opt.Logf, red: red,
 		providers: map[string]provider.Provider{}, infos: map[string]provider.Info{}, pcfg: map[string]*config.Provider{},
-		powerCtrls: map[string]power.Controller{}, power: map[string]*powerRuntime{},
+		powerCtrls: map[string]power.Controller{}, dynamic: map[string]bool{}, power: map[string]*powerRuntime{},
 		wake: make(chan struct{}, 1), probeWake: make(chan struct{}, 1), srcWake: make(chan struct{}, 1),
 		changed: make(chan struct{}), projLocks: map[string]*sync.Mutex{}, running: map[string]bool{},
 	}
@@ -165,18 +188,73 @@ func New(opt Options) (*Hub, error) {
 		if ctrl == nil {
 			continue
 		}
+		var pw *config.Power
+		if c := h.pcfg[id]; c != nil {
+			pw = c.Power
+		}
 		h.powerCtrls[id] = ctrl
-		h.power[id] = &powerRuntime{driver: ctrl.Driver(), state: power.StateUnknown}
+		h.power[id] = newPowerRuntime(ctrl, pw)
 	}
 	h.ctx, h.cancel = context.WithCancel(context.Background())
 	return h, nil
 }
 
+type provSnap struct {
+	id      string
+	info    provider.Info
+	cfg     *config.Provider
+	dynamic bool
+}
+
+func (h *Hub) provider(id string) provider.Provider {
+	h.provMu.RLock()
+	p := h.providers[id]
+	h.provMu.RUnlock()
+	return p
+}
+
+func (h *Hub) providerInfo(id string) (provider.Info, bool) {
+	h.provMu.RLock()
+	info, ok := h.infos[id]
+	h.provMu.RUnlock()
+	return info, ok
+}
+
+func (h *Hub) providerCfg(id string) *config.Provider {
+	h.provMu.RLock()
+	c := h.pcfg[id]
+	h.provMu.RUnlock()
+	return c
+}
+
+func (h *Hub) powerController(id string) power.Controller {
+	h.provMu.RLock()
+	ctrl := h.powerCtrls[id]
+	h.provMu.RUnlock()
+	return ctrl
+}
+
+func (h *Hub) providerSnapshot() []provSnap {
+	h.provMu.RLock()
+	out := make([]provSnap, 0, len(h.order))
+	for _, id := range h.order {
+		out = append(out, provSnap{
+			id:      id,
+			info:    h.infos[id],
+			cfg:     h.pcfg[id],
+			dynamic: h.dynamic[id],
+		})
+	}
+	h.provMu.RUnlock()
+	return out
+}
+
 // Start runs the startup sequence (§4.3, §5.2 Hub restart, §5.3 step 4):
-// seed provider status from config, probe hosted providers (asynchronously),
-// extend live leases, recover pending sources, rehydrate one goroutine per
-// live attempt, then start the scheduler, the source sweep and the janitor.
-// The caller serves the API after Start returns.
+// reload dynamic providers from SQLite, seed provider status from config,
+// probe hosted providers (asynchronously), extend live leases, recover pending
+// sources, rehydrate one goroutine per live attempt, then start the scheduler,
+// the source sweep and the janitor. The caller serves the API after Start
+// returns.
 func (h *Hub) Start() error {
 	ctx := h.ctx
 	now := h.clock.Now()
@@ -185,10 +263,13 @@ func (h *Hub) Start() error {
 	} else if len(runs) > 0 {
 		h.ids.seed(runs[0].ID)
 	}
-	for _, id := range h.order {
-		if c := h.pcfg[id]; c != nil && !isWorkerInfo(h.infos[id]) {
-			b, _ := json.Marshal(seedStatus(c))
-			if err := h.db.SeedProviderStatus(ctx, id, b); err != nil {
+	if err := h.loadDynamicProviders(ctx); err != nil {
+		return err
+	}
+	for _, ps := range h.providerSnapshot() {
+		if ps.cfg != nil && !isWorkerInfo(ps.info) {
+			b, _ := json.Marshal(seedStatus(ps.cfg))
+			if err := h.db.SeedProviderStatus(ctx, ps.id, b); err != nil {
 				return err
 			}
 		}
@@ -202,7 +283,7 @@ func (h *Hub) Start() error {
 		return err
 	}
 	for _, d := range live {
-		if h.providers[d.Attempt.ProviderID] == nil {
+		if h.provider(d.Attempt.ProviderID) == nil {
 			h.logf("hub: attempt %s: provider %s is not configured; left live", d.Attempt.ID, d.Attempt.ProviderID)
 		}
 		h.startAttempt(d, false)
@@ -270,9 +351,12 @@ const attemptRestartPause = 5 * time.Second
 // fresh: the scheduler just claimed it, so nothing was sent to the vendor yet.
 func (h *Hub) startAttempt(d store.AttemptDetail, fresh bool) {
 	id := d.Attempt.ID
+	if h.provider(d.Attempt.ProviderID) == nil {
+		return
+	}
 	h.attMu.Lock()
 	defer h.attMu.Unlock()
-	if h.running[id] || h.providers[d.Attempt.ProviderID] == nil {
+	if h.running[id] {
 		return
 	}
 	h.running[id] = true
@@ -329,12 +413,18 @@ func seedStatus(c *config.Provider) provider.Status {
 // ProbeInterval and when a cooldown ends (§4.3). It runs off the scheduler.
 func (h *Hub) probeLoop(ctx context.Context) {
 	probeAll := func() time.Time {
-		var wg sync.WaitGroup
+		var hosted []provider.Provider
+		h.provMu.RLock()
 		for _, id := range h.order {
-			if p := h.providers[id]; !isWorkerInfo(h.infos[id]) {
-				wg.Add(1)
-				go func() { defer wg.Done(); _ = h.probe(ctx, p) }()
+			if p := h.providers[id]; p != nil && !isWorkerInfo(h.infos[id]) {
+				hosted = append(hosted, p)
 			}
+		}
+		h.provMu.RUnlock()
+		var wg sync.WaitGroup
+		for _, p := range hosted {
+			wg.Add(1)
+			go func(p provider.Provider) { defer wg.Done(); _ = h.probe(ctx, p) }(p)
 		}
 		wg.Wait()
 		return h.clock.Now()
@@ -391,7 +481,7 @@ func (h *Hub) recordFailure(ctx context.Context, providerID string, err error, p
 		Msg: h.scrubText(err.Error()), Probe: probe, Now: now}
 	if class == provider.ClassQuota {
 		rd := 1
-		if c := h.pcfg[providerID]; c != nil && c.Quota != nil {
+		if c := h.providerCfg(providerID); c != nil && c.Quota != nil {
 			rd = c.Quota.ResetDay
 		}
 		_, f.QuotaPeriodEnd = quota.Period(now, rd)

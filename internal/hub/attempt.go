@@ -42,12 +42,18 @@ type runner struct {
 }
 
 func (h *Hub) runAttempt(ctx context.Context, d store.AttemptDetail, fresh bool) {
-	p := h.providers[d.Attempt.ProviderID] // startAttempt checked it is configured
+	pid := d.Attempt.ProviderID
+	h.provMu.RLock()
+	p, info := h.providers[pid], h.infos[pid]
+	h.provMu.RUnlock()
+	if p == nil {
+		return
+	}
 	os, arch, _ := strings.Cut(d.Attempt.Platform, "/")
-	r := &runner{h: h, p: p, info: h.infos[d.Attempt.ProviderID], d: d, req: provider.DispatchRequest{
+	r := &runner{h: h, p: p, info: info, d: d, req: provider.DispatchRequest{
 		AttemptID: d.Attempt.ID, RunID: d.Run.ID, Project: d.Run.Project, Job: d.Leg.JobSpec,
 		Platform: provider.Platform{OS: os, Arch: arch}, Commit: d.Run.CommitSHA,
-		Ref:       dispatchRef(h.infos[d.Attempt.ProviderID].Ref, store.RemoteFactsOf(d.Run)),
+		Ref:       dispatchRef(info.Ref, store.RemoteFactsOf(d.Run)),
 		CreatedAt: d.Attempt.CreatedAt, Timeout: jobTimeout(d.Leg.JobSpec),
 	}}
 	r.run(ctx, fresh)
@@ -477,7 +483,7 @@ func (r *runner) outcome(prog provider.Progress, mismatch bool) store.Finalize {
 func (r *runner) bill(ctx context.Context, f *store.Finalize, prog provider.Progress, a store.Attempt) {
 	now := r.h.clock.Now()
 	pid := r.d.Attempt.ProviderID
-	c := r.h.pcfg[pid]
+	c := r.h.providerCfg(pid)
 	if c != nil && c.Quota != nil {
 		start, end := prog.StartedAt, prog.FinishedAt
 		if start.IsZero() {
@@ -521,7 +527,7 @@ func (r *runner) bill(ctx context.Context, f *store.Finalize, prog provider.Prog
 // the estimate an unknown attempt is charged reaches the ledger (§3.3, §4.4).
 func (r *runner) finalize(ctx context.Context, f store.Finalize) {
 	f.AttemptID, f.Now = r.req.AttemptID, r.h.clock.Now()
-	if c := r.h.pcfg[r.d.Attempt.ProviderID]; c != nil && c.Quota != nil {
+	if c := r.h.providerCfg(r.d.Attempt.ProviderID); c != nil && c.Quota != nil {
 		p := r.h.quotaPeriod(c, f.Now)
 		f.BillPeriod = &p
 	}
