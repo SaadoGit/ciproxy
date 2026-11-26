@@ -166,9 +166,10 @@ type Power struct {
 
 	// Optional static capabilities used only before the worker's first sync
 	// (once synced, the worker's own persisted capabilities win).
-	Platforms []string `yaml:"platforms"` // "os/arch"
-	Docker    bool     `yaml:"docker"`
-	Tags      []string `yaml:"tags"`
+	Platforms  []string `yaml:"platforms"` // "os/arch"
+	Docker     bool     `yaml:"docker"`
+	DockerOnly bool     `yaml:"docker_only"` // only accept jobs with container != nil (R6-7)
+	Tags       []string `yaml:"tags"`
 
 	// oci driver
 	InstanceID string `yaml:"instance_id"`
@@ -212,16 +213,21 @@ type Quota struct {
 
 // Worker is read by `ciproxy worker` on that machine only. Token is a secret ref.
 type Worker struct {
-	ID           string   `yaml:"id"`
-	Hub          string   `yaml:"hub"`
-	BackupHub    string   `yaml:"backup_hub"` // optional standby hub URL for active/standby failover (R6-5)
-	Token        string   `yaml:"token"`
-	CA           string   `yaml:"ca"`
-	Slots        int      `yaml:"slots"`
-	Tags         []string `yaml:"tags"`
-	WorkDir      string   `yaml:"work_dir"` // relative to the config home
-	MaxCPU       float64  `yaml:"max_cpu"`
-	MinFreeMemMB int      `yaml:"min_free_mem_mb"`
+	ID            string   `yaml:"id"`
+	Hub           string   `yaml:"hub"`
+	BackupHub     string   `yaml:"backup_hub"` // optional standby hub URL for active/standby failover (R6-5)
+	Token         string   `yaml:"token"`
+	CA            string   `yaml:"ca"`
+	Slots         int      `yaml:"slots"`
+	Tags          []string `yaml:"tags"`
+	WorkDir       string   `yaml:"work_dir"` // relative to the config home
+	MaxCPU        float64  `yaml:"max_cpu"`
+	MinFreeMemMB  int      `yaml:"min_free_mem_mb"`
+	MaxWorkGB     int      `yaml:"max_work_gb"`      // optional GiB cap on work/ws + work/cache (R6-6)
+	MinFreeDiskGB int      `yaml:"min_free_disk_gb"` // optional free-disk floor in GiB (R6-6)
+	WSTTL         Duration `yaml:"ws_ttl"`           // optional max idle age for worktrees (R6-6)
+	DockerMaxGB   int      `yaml:"docker_max_gb"`    // optional GiB cap for Docker images + build cache (R6-6)
+	DockerOnly    bool     `yaml:"docker_only"`      // only accept jobs with container != nil (R6-7)
 }
 
 // Duration is a time.Duration written as a Go duration with an optional
@@ -368,6 +374,9 @@ func (c *Config) applyDefaults() {
 				}
 				if pw.Driver == PowerDriverOCI && pw.Auth == "" {
 					pw.Auth = "config"
+				}
+				if pw.DockerOnly {
+					pw.Docker = true
 				}
 			}
 			continue

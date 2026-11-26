@@ -63,9 +63,22 @@ type CacheDir struct {
 	Paths []string `yaml:"paths" json:"paths"`
 }
 
+// ContainerFallback controls what happens when a job with a container runs on
+// a worker without Docker (R6-7).
+type ContainerFallback string
+
+const (
+	// ContainerFallbackNative allows a worker with docker=false to run the job
+	// natively instead of requiring Docker.
+	ContainerFallbackNative ContainerFallback = "native"
+)
+
 // Container runs the job's steps inside `docker run`, workspace at /work.
+// Exactly one of Image or Dockerfile must be set.
 type Container struct {
-	Image string `yaml:"image" json:"image"`
+	Image      string            `yaml:"image,omitempty" json:"image,omitempty"`
+	Dockerfile string            `yaml:"dockerfile,omitempty" json:"dockerfile,omitempty"`
+	Fallback   ContainerFallback `yaml:"fallback,omitempty" json:"fallback,omitempty"`
 }
 
 // StringList is a field written as a scalar or a list. Its canonical form,

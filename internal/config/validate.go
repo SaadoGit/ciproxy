@@ -342,6 +342,18 @@ func (p *problems) worker(w *Worker) {
 	if w.MinFreeMemMB < 0 {
 		p.add("worker.min_free_mem_mb: must not be negative")
 	}
+	if w.MaxWorkGB < 0 {
+		p.add("worker.max_work_gb: must not be negative")
+	}
+	if w.MinFreeDiskGB < 0 {
+		p.add("worker.min_free_disk_gb: must not be negative")
+	}
+	if w.WSTTL < 0 {
+		p.add("worker.ws_ttl: must not be negative")
+	}
+	if w.DockerMaxGB < 0 {
+		p.add("worker.docker_max_gb: must not be negative")
+	}
 }
 
 func sortedKeys[V any](m map[string]V) []string {
