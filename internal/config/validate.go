@@ -246,7 +246,28 @@ func (p *problems) hosted(f string, pr Provider) {
 
 func dupID(ids map[string]string, id string) bool { _, ok := ids[id]; return ok }
 
+// ValidatePower checks a Power block (with defaults already applied) and
+// returns a joined error naming each invalid field (R6-8).
+func ValidatePower(pw *Power) error {
+	if pw == nil {
+		return nil
+	}
+	var p problems
+	p.power("power", pw)
+	return errors.Join(p...)
+}
+
+// ValidProviderID reports whether id is a valid provider ID ([a-z0-9-]+).
+func ValidProviderID(id string) bool { return nameRE.MatchString(id) }
+
 func (p *problems) power(f string, pw *Power) {
+	mode := pw.Mode
+	if mode == "" {
+		mode = PowerModeStop
+	}
+	if mode != PowerModeStop && mode != PowerModeEphemeral {
+		p.add("%s.mode: want stop or ephemeral, got %q", f, pw.Mode)
+	}
 	if pw.IdleTimeout <= 0 {
 		p.add("%s.idle_timeout: must be positive", f)
 	}
@@ -256,20 +277,95 @@ func (p *problems) power(f string, pw *Power) {
 	if pw.WakePenalty < 0 {
 		p.add("%s.wake_penalty: must be non-negative", f)
 	}
+	if pw.MaxUptime < 0 {
+		p.add("%s.max_uptime: must not be negative", f)
+	}
+	if pw.WorkerSlots < 0 {
+		p.add("%s.worker_slots: must not be negative", f)
+	}
+	if pw.WorkerMaxWorkGB < 0 {
+		p.add("%s.worker_max_work_gb: must not be negative", f)
+	}
+	if pw.WorkerMinFreeDiskGB < 0 {
+		p.add("%s.worker_min_free_disk_gb: must not be negative", f)
+	}
 	for i, pl := range pw.Platforms {
 		if !osArchRE.MatchString(pl) {
 			p.add("%s.platforms[%d]: want \"os/arch\", got %q", f, i, pl)
 		}
 	}
+	if pw.HubURL != "" {
+		p.hubURL(f+".hub_url", pw.HubURL)
+	}
+	if pw.BackupHubURL != "" {
+		p.hubURL(f+".backup_hub_url", pw.BackupHubURL)
+		if pw.HubURL != "" && pw.BackupHubURL == pw.HubURL {
+			p.add("%s.backup_hub_url: must differ from %s.hub_url", f, f)
+		}
+	}
+	if pw.WorkerBinaryURL != "" {
+		p.hubURL(f+".worker_binary_url", pw.WorkerBinaryURL)
+	}
+	if pw.WorkerTokenRef != "" {
+		p.ref(f+".worker_token_ref", pw.WorkerTokenRef, false)
+	}
+	if mode == PowerModeEphemeral {
+		p.ref(f+".tailscale_auth_key", pw.TailscaleAuthKey, true)
+	} else if pw.TailscaleAuthKey != "" {
+		p.ref(f+".tailscale_auth_key", pw.TailscaleAuthKey, false)
+	}
 	switch pw.Driver {
 	case PowerDriverOCI:
-		if pw.InstanceID == "" {
-			p.add("%s.instance_id: required for oci driver", f)
-		}
 		if pw.Auth != "" && pw.Auth != "config" && pw.Auth != "instance_principal" {
 			p.add("%s.auth: want config or instance_principal, got %q", f, pw.Auth)
 		}
+		if mode == PowerModeEphemeral {
+			if pw.CompartmentID == "" {
+				p.add("%s.compartment_id: required for oci ephemeral mode", f)
+			}
+			if pw.AvailabilityDomain == "" {
+				p.add("%s.availability_domain: required for oci ephemeral mode", f)
+			}
+			if pw.SubnetID == "" {
+				p.add("%s.subnet_id: required for oci ephemeral mode", f)
+			}
+			if pw.ImageID == "" {
+				p.add("%s.image_id: required for oci ephemeral mode", f)
+			}
+			if pw.Shape == "" {
+				p.add("%s.shape: required for oci ephemeral mode", f)
+			}
+			if pw.OCPUs < 0 {
+				p.add("%s.ocpus: must not be negative", f)
+			}
+			if pw.MemoryGB < 0 {
+				p.add("%s.memory_gb: must not be negative", f)
+			}
+			if pw.BootVolumeGB < 0 {
+				p.add("%s.boot_volume_gb: must not be negative", f)
+			}
+		} else if pw.InstanceID == "" {
+			p.add("%s.instance_id: required for oci driver", f)
+		}
+	case PowerDriverHetzner:
+		p.ref(f+".api_token", pw.APIToken, true)
+		if pw.APIURL != "" {
+			p.hubURL(f+".api_url", pw.APIURL)
+		}
+		if mode == PowerModeEphemeral {
+			if pw.ServerType == "" {
+				p.add("%s.server_type: required for hetzner ephemeral mode", f)
+			}
+			if pw.Location == "" {
+				p.add("%s.location: required for hetzner ephemeral mode", f)
+			}
+		} else if pw.ServerID == "" {
+			p.add("%s.server_id: required for hetzner stop mode", f)
+		}
 	case PowerDriverAzure:
+		if mode == PowerModeEphemeral {
+			p.add("%s.mode: ephemeral mode is only supported on oci and hetzner drivers", f)
+		}
 		if pw.ResourceGroup == "" {
 			p.add("%s.resource_group: required for azure driver", f)
 		}
@@ -277,6 +373,9 @@ func (p *problems) power(f string, pw *Power) {
 			p.add("%s.vm_name: required for azure driver", f)
 		}
 	case PowerDriverCommand:
+		if mode == PowerModeEphemeral {
+			p.add("%s.mode: ephemeral mode is only supported on oci and hetzner drivers", f)
+		}
 		if len(pw.WakeCmd) == 0 || pw.WakeCmd[0] == "" {
 			p.add("%s.wake_cmd: required for command driver", f)
 		}
@@ -287,7 +386,7 @@ func (p *problems) power(f string, pw *Power) {
 			p.add("%s.state_cmd: executable name must be non-empty", f)
 		}
 	default:
-		p.add("%s.driver: unknown driver %q, want oci, azure or command", f, pw.Driver)
+		p.add("%s.driver: unknown driver %q, want oci, hetzner, azure or command", f, pw.Driver)
 	}
 }
 

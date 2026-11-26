@@ -8,6 +8,7 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -30,11 +31,18 @@ const (
 	TypeCodemagic     = "codemagic"
 )
 
-// Power drivers for worker on-demand wake and idle sleep (R6-4).
+// Power drivers for worker on-demand wake and idle sleep (R6-4, R6-8).
 const (
 	PowerDriverOCI     = "oci"
 	PowerDriverAzure   = "azure"
+	PowerDriverHetzner = "hetzner"
 	PowerDriverCommand = "command"
+)
+
+// Power lifecycle modes (R6-8).
+const (
+	PowerModeStop      = "stop"      // default: start/stop or deallocate an existing VM
+	PowerModeEphemeral = "ephemeral" // create fresh VM on wake, delete/terminate on sleep
 )
 
 // Config is `config.yaml` as loaded, defaults applied.
@@ -155,37 +163,66 @@ type Provider struct {
 	Power *Power `yaml:"power"` // worker only: wake on demand and sleep on idle (R6-4)
 }
 
-// Power configures on-demand wake and idle sleep for a worker provider (R6-4).
-// Auth uses host-side credentials (instance principal, CLI config, or env),
-// never credentials in argv.
+// Power configures on-demand wake and idle sleep for a worker provider (R6-4, R6-8).
+// Auth uses host-side credentials (instance principal, CLI config, env, or
+// file: secret refs), never plaintext credentials in argv or SQLite.
 type Power struct {
-	Driver      string   `yaml:"driver"`       // oci | azure | command
-	IdleTimeout Duration `yaml:"idle_timeout"` // default 15m
-	WakeTimeout Duration `yaml:"wake_timeout"` // default 3m
-	WakePenalty int      `yaml:"wake_penalty"` // priority penalty while asleep or waking; >= 0
+	Driver      string   `yaml:"driver" json:"driver"`                                 // oci | azure | hetzner | command
+	Mode        string   `yaml:"mode,omitempty" json:"mode,omitempty"`                 // stop (default) | ephemeral (R6-8)
+	IdleTimeout Duration `yaml:"idle_timeout,omitempty" json:"idle_timeout,omitempty"` // default 15m
+	WakeTimeout Duration `yaml:"wake_timeout,omitempty" json:"wake_timeout,omitempty"` // default 3m
+	WakePenalty int      `yaml:"wake_penalty,omitempty" json:"wake_penalty,omitempty"` // priority penalty while asleep or waking; >= 0
+	MaxUptime   Duration `yaml:"max_uptime,omitempty" json:"max_uptime,omitempty"`     // safety cap for ephemeral VMs; default 2h (R6-8)
 
 	// Optional static capabilities used only before the worker's first sync
 	// (once synced, the worker's own persisted capabilities win).
-	Platforms  []string `yaml:"platforms"` // "os/arch"
-	Docker     bool     `yaml:"docker"`
-	DockerOnly bool     `yaml:"docker_only"` // only accept jobs with container != nil (R6-7)
-	Tags       []string `yaml:"tags"`
+	Platforms  []string `yaml:"platforms,omitempty" json:"platforms,omitempty"` // "os/arch"
+	Docker     bool     `yaml:"docker,omitempty" json:"docker,omitempty"`
+	DockerOnly bool     `yaml:"docker_only,omitempty" json:"docker_only,omitempty"` // only accept jobs with container != nil (R6-7)
+	Tags       []string `yaml:"tags,omitempty" json:"tags,omitempty"`
 
-	// oci driver
-	InstanceID string `yaml:"instance_id"`
-	Auth       string `yaml:"auth"`        // config (default) | instance_principal
-	Profile    string `yaml:"profile"`     // optional OCI CLI profile
-	ConfigFile string `yaml:"config_file"` // optional OCI CLI config file path
+	// Ephemeral cloud-init configuration (mode: ephemeral, R6-8).
+	HubURL              string `yaml:"hub_url,omitempty" json:"hub_url,omitempty"`                                 // hub URL written into cloud-init config
+	BackupHubURL        string `yaml:"backup_hub_url,omitempty" json:"backup_hub_url,omitempty"`                   // optional standby hub URL for cloud-init
+	TailscaleAuthKey    string `yaml:"tailscale_auth_key,omitempty" json:"tailscale_auth_key,omitempty"`           // secret ref for reusable+ephemeral Tailscale auth key
+	WorkerTokenRef      string `yaml:"worker_token_ref,omitempty" json:"worker_token_ref,omitempty"`               // internal/override secret ref for worker bearer token
+	WorkerBinaryURL     string `yaml:"worker_binary_url,omitempty" json:"worker_binary_url,omitempty"`             // optional override URL for fetching ciproxy binary
+	WorkerSlots         int    `yaml:"worker_slots,omitempty" json:"worker_slots,omitempty"`                       // slots in cloud-init worker config (default 2)
+	WorkerMaxWorkGB     int    `yaml:"worker_max_work_gb,omitempty" json:"worker_max_work_gb,omitempty"`           // optional work dir budget in cloud-init
+	WorkerMinFreeDiskGB int    `yaml:"worker_min_free_disk_gb,omitempty" json:"worker_min_free_disk_gb,omitempty"` // optional disk floor in cloud-init
+
+	// oci driver (stop: instance_id; ephemeral: compartment/ad/subnet/image/shape)
+	InstanceID         string  `yaml:"instance_id,omitempty" json:"instance_id,omitempty"`
+	Auth               string  `yaml:"auth,omitempty" json:"auth,omitempty"`                               // config (default) | instance_principal
+	Profile            string  `yaml:"profile,omitempty" json:"profile,omitempty"`                         // optional OCI CLI profile
+	ConfigFile         string  `yaml:"config_file,omitempty" json:"config_file,omitempty"`                 // optional OCI CLI config file path
+	CompartmentID      string  `yaml:"compartment_id,omitempty" json:"compartment_id,omitempty"`           // required for oci ephemeral
+	AvailabilityDomain string  `yaml:"availability_domain,omitempty" json:"availability_domain,omitempty"` // required for oci ephemeral
+	SubnetID           string  `yaml:"subnet_id,omitempty" json:"subnet_id,omitempty"`                     // required for oci ephemeral
+	ImageID            string  `yaml:"image_id,omitempty" json:"image_id,omitempty"`                       // required for oci ephemeral
+	Shape              string  `yaml:"shape,omitempty" json:"shape,omitempty"`                             // required for oci ephemeral (e.g. VM.Standard.A1.Flex)
+	OCPUs              float64 `yaml:"ocpus,omitempty" json:"ocpus,omitempty"`                             // optional flex OCPUs (default 4)
+	MemoryGB           float64 `yaml:"memory_gb,omitempty" json:"memory_gb,omitempty"`                     // optional flex memory GB (default 24)
+	BootVolumeGB       int     `yaml:"boot_volume_gb,omitempty" json:"boot_volume_gb,omitempty"`           // optional boot volume GB (default 50)
+
+	// hetzner driver (R6-8; stop: server_id [note: Hetzner bills stopped VMs]; ephemeral: server_type + location)
+	APIToken   string   `yaml:"api_token,omitempty" json:"api_token,omitempty"`     // secret ref for Hetzner Cloud API token
+	APIURL     string   `yaml:"api_url,omitempty" json:"api_url,omitempty"`         // optional override (default https://api.hetzner.cloud/v1)
+	ServerID   string   `yaml:"server_id,omitempty" json:"server_id,omitempty"`     // required for hetzner stop mode
+	ServerType string   `yaml:"server_type,omitempty" json:"server_type,omitempty"` // required for hetzner ephemeral (e.g. cax21)
+	Location   string   `yaml:"location,omitempty" json:"location,omitempty"`       // required for hetzner ephemeral (e.g. fsn1)
+	Image      string   `yaml:"image,omitempty" json:"image,omitempty"`             // hetzner ephemeral OS image (default ubuntu-24.04)
+	SSHKeys    []string `yaml:"ssh_keys,omitempty" json:"ssh_keys,omitempty"`       // optional Hetzner SSH key names/IDs
 
 	// azure driver
-	Subscription  string `yaml:"subscription"`   // optional Azure subscription
-	ResourceGroup string `yaml:"resource_group"` // required for azure
-	VMName        string `yaml:"vm_name"`        // required for azure
+	Subscription  string `yaml:"subscription,omitempty" json:"subscription,omitempty"`     // optional Azure subscription
+	ResourceGroup string `yaml:"resource_group,omitempty" json:"resource_group,omitempty"` // required for azure
+	VMName        string `yaml:"vm_name,omitempty" json:"vm_name,omitempty"`               // required for azure
 
 	// command driver
-	WakeCmd  []string `yaml:"wake_cmd"`  // required for command
-	SleepCmd []string `yaml:"sleep_cmd"` // required for command
-	StateCmd []string `yaml:"state_cmd"` // optional for command
+	WakeCmd  []string `yaml:"wake_cmd,omitempty" json:"wake_cmd,omitempty"`   // required for command
+	SleepCmd []string `yaml:"sleep_cmd,omitempty" json:"sleep_cmd,omitempty"` // required for command
+	StateCmd []string `yaml:"state_cmd,omitempty" json:"state_cmd,omitempty"` // optional for command
 }
 
 // ProviderProject is the union of github-actions and codemagic per-project keys.
@@ -267,6 +304,32 @@ func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
 	v, err := ParseDuration(s)
 	if err != nil {
 		return fmt.Errorf("line %d: %w", n.Line, err)
+	}
+	*d = Duration(v)
+	return nil
+}
+
+// MarshalJSON implements json.Marshaler.
+func (d Duration) MarshalJSON() ([]byte, error) {
+	if d == 0 {
+		return []byte(`""`), nil
+	}
+	return json.Marshal(time.Duration(d).String())
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (d *Duration) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return err
+	}
+	if s == "" {
+		*d = 0
+		return nil
+	}
+	v, err := ParseDuration(s)
+	if err != nil {
+		return err
 	}
 	*d = Duration(v)
 	return nil
@@ -366,18 +429,7 @@ func (c *Config) applyDefaults() {
 		p := &c.Providers[i]
 		if p.Type == TypeWorker {
 			if pw := p.Power; pw != nil {
-				if pw.IdleTimeout == 0 {
-					pw.IdleTimeout = Duration(15 * time.Minute)
-				}
-				if pw.WakeTimeout == 0 {
-					pw.WakeTimeout = Duration(3 * time.Minute)
-				}
-				if pw.Driver == PowerDriverOCI && pw.Auth == "" {
-					pw.Auth = "config"
-				}
-				if pw.DockerOnly {
-					pw.Docker = true
-				}
+				ApplyPowerDefaults(pw)
 			}
 			continue
 		}
@@ -404,5 +456,45 @@ func (c *Config) applyDefaults() {
 		if w.MinFreeMemMB == 0 {
 			w.MinFreeMemMB = 2048
 		}
+	}
+}
+
+// ApplyPowerDefaults fills default values on a Power block (used by config.Load
+// and live provider registration via POST /v1/providers, R6-8).
+func ApplyPowerDefaults(pw *Power) {
+	if pw == nil {
+		return
+	}
+	if pw.Mode == "" {
+		pw.Mode = PowerModeStop
+	}
+	if pw.IdleTimeout == 0 {
+		pw.IdleTimeout = Duration(15 * time.Minute)
+	}
+	if pw.WakeTimeout == 0 {
+		if pw.Mode == PowerModeEphemeral {
+			pw.WakeTimeout = Duration(5 * time.Minute)
+		} else {
+			pw.WakeTimeout = Duration(3 * time.Minute)
+		}
+	}
+	if pw.Mode == PowerModeEphemeral {
+		if pw.MaxUptime == 0 {
+			pw.MaxUptime = Duration(2 * time.Hour)
+		}
+		if pw.WorkerSlots == 0 {
+			pw.WorkerSlots = 2
+		}
+		pw.DockerOnly = true
+		pw.Docker = true
+		if pw.Driver == PowerDriverHetzner && pw.Image == "" {
+			pw.Image = "ubuntu-24.04"
+		}
+	}
+	if pw.Driver == PowerDriverOCI && pw.Auth == "" {
+		pw.Auth = "config"
+	}
+	if pw.DockerOnly {
+		pw.Docker = true
 	}
 }

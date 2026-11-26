@@ -18,8 +18,8 @@ func TestStore_Migrate_AppliesSchemaOnceAndSetsUserVersion(t *testing.T) {
 	var v, tables int
 	ok(t, db.read.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v))
 	ok(t, db.read.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'").Scan(&tables))
-	if v != schemaVersion || tables != 8 {
-		t.Fatalf("fresh database: user_version %d, %d tables; want %d and 8", v, tables, schemaVersion)
+	if v != schemaVersion || tables != 9 {
+		t.Fatalf("fresh database: user_version %d, %d tables; want %d and 9", v, tables, schemaVersion)
 	}
 	submit(t, db, runSpec("r1", job("a")))
 	ok(t, db.Close())
@@ -164,8 +164,9 @@ func TestStore_Migrate_Version1To2_KeepsEveryRowAndAddsEmptyTexts(t *testing.T) 
 		t.Fatalf("user_version after migration = %d, want %d", v, schemaVersion)
 	}
 
-	// Every row of every table survives; each run gains three empty texts.
-	want := map[string][][]any{}
+	// Every row of every table survives; each run gains three empty texts,
+	// and dynamic_providers starts empty.
+	want := map[string][][]any{"dynamic_providers": {}}
 	for tbl, rows := range v1Rows {
 		want[tbl] = rows
 		if tbl == "runs" {

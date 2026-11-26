@@ -73,3 +73,11 @@ CREATE TABLE workers (
   tags_json TEXT NOT NULL DEFAULT '[]', slots INTEGER NOT NULL DEFAULT 0, accepting INTEGER NOT NULL DEFAULT 0,
   cpu REAL, mem_free_mb INTEGER, disk_free_mb INTEGER, last_seen_at INTEGER,
   docker_only INTEGER NOT NULL DEFAULT 0, reject_reason TEXT NOT NULL DEFAULT '');
+
+CREATE TABLE dynamic_providers (
+  id TEXT PRIMARY KEY,
+  trust TEXT NOT NULL CHECK (trust IN ('hosted-ci','private-vm','local')),
+  priority INTEGER NOT NULL DEFAULT 0,
+  token_hash TEXT NOT NULL UNIQUE,
+  power_json TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL);

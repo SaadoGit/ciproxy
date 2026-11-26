@@ -11,7 +11,7 @@ import (
 var schemaSQL string
 
 // schemaVersion is the PRAGMA user_version that schema.sql produces.
-const schemaVersion = 3
+const schemaVersion = 4
 
 // migrate1to2 adds the run registry texts (R6-3). ADD COLUMN appends, so a
 // migrated runs table has the same columns, in the same order, as a fresh one.
@@ -26,11 +26,20 @@ const migrate2to3 = `
 ALTER TABLE workers ADD COLUMN docker_only INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE workers ADD COLUMN reject_reason TEXT NOT NULL DEFAULT '';`
 
+// migrate3to4 adds the dynamic_providers table for live worker onboarding (R6-8).
+const migrate3to4 = `
+CREATE TABLE dynamic_providers (
+  id TEXT PRIMARY KEY,
+  trust TEXT NOT NULL CHECK (trust IN ('hosted-ci','private-vm','local')),
+  priority INTEGER NOT NULL DEFAULT 0,
+  token_hash TEXT NOT NULL UNIQUE,
+  power_json TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL);`
+
 // migrate brings the database to schemaVersion in one transaction: a fresh
-// database (user_version 0) gets schema.sql, a version-1 database gets
-// migrate1to2 + migrate2to3, a version-2 database gets migrate2to3. A database
-// already at schemaVersion is left alone; a newer one is refused. No migration
-// framework (W-M1): each schema version adds one case here.
+// database (user_version 0) gets schema.sql, earlier versions step through
+// their additive DDL migrations. A database already at schemaVersion is left
+// alone; a newer one is refused. No migration framework (W-M1).
 func migrate(ctx context.Context, write *sql.DB) error {
 	tx, err := write.BeginTx(ctx, nil) // IMMEDIATE: a concurrent opener waits, then sees the new version
 	if err != nil {
@@ -49,9 +58,11 @@ func migrate(ctx context.Context, write *sql.DB) error {
 	case 0:
 		step = schemaSQL
 	case 1:
-		step = migrate1to2 + "\n" + migrate2to3
+		step = migrate1to2 + "\n" + migrate2to3 + "\n" + migrate3to4
 	case 2:
-		step = migrate2to3
+		step = migrate2to3 + "\n" + migrate3to4
+	case 3:
+		step = migrate3to4
 	default:
 		return fmt.Errorf("store: database schema version %d is newer than this binary's %d", v, schemaVersion)
 	}
