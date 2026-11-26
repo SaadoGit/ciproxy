@@ -45,9 +45,12 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/ciproxy/ciproxy/internal/contain"
 	"github.com/ciproxy/ciproxy/internal/gitx"
@@ -68,6 +71,10 @@ type Store struct {
 	busy map[string]map[int]bool // "<project>/<job>" -> indexes in use
 
 	gitMu sync.Mutex // worktree add/prune rewrite the mirror's worktree registry
+
+	active map[string]int // "<project>/<safeKey>" -> held Workspaces using that cache key; guarded by mu
+
+	clock atomic.Pointer[func() time.Time]
 }
 
 // Open uses workDir (the `work/` directory of the config home), creating it.
@@ -79,7 +86,22 @@ func Open(workDir string) (*Store, error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
 	}
-	return &Store{root: root, busy: map[string]map[int]bool{}}, nil
+	return &Store{root: root, busy: map[string]map[int]bool{}, active: map[string]int{}}, nil
+}
+
+// SetClock replaces the clock that stamps last-used times (default time.Now).
+func (s *Store) SetClock(fn func() time.Time) {
+	if fn == nil {
+		fn = time.Now
+	}
+	s.clock.Store(&fn)
+}
+
+func (s *Store) now() time.Time {
+	if fn := s.clock.Load(); fn != nil {
+		return (*fn)()
+	}
+	return time.Now()
 }
 
 func (s *Store) mirror(project string) string {
@@ -113,6 +135,12 @@ type Workspace struct {
 	dir     string
 	n       int
 	once    sync.Once
+
+	workspaceRule manifest.Workspace // the job's rule, applied again by Release
+	keep          []string           // in-workspace cache patterns the post-job trim spares
+
+	mu        sync.Mutex
+	cacheKeys []string // "<project>/<safeKey>" entries CacheMounts registered as active
 }
 
 // Dir is the checkout: the job's working directory.
@@ -121,10 +149,38 @@ func (w *Workspace) Dir() string { return w.dir }
 // Index is n in work/ws/<project>/<job>/<n>.
 func (w *Workspace) Index() int { return w.n }
 
+// trimTimeout bounds the post-job `git clean`.
+const trimTimeout = 30 * time.Second
+
 // Release frees the index for the next Acquire of the job. The directory
-// stays. It is idempotent.
+// stays, but a `clean` job's untracked and ignored files are removed first
+// (declared in-workspace caches spared) so build output does not sit idle
+// between runs; `reuse` keeps its ignored files. The trim is best-effort: a
+// broken worktree never blocks the release. It is idempotent.
 func (w *Workspace) Release() {
-	w.once.Do(func() { w.s.free(w.project, w.job, w.n) })
+	w.once.Do(func() {
+		if _, err := os.Stat(filepath.Join(w.dir, ".git")); err == nil {
+			if w.workspaceRule != manifest.WorkspaceReuse {
+				ctx, cancel := context.WithTimeout(context.Background(), trimTimeout)
+				args := []string{"clean", "--quiet", "-ffdx"}
+				for _, p := range w.keep {
+					args = append(args, "-e", p)
+				}
+				_ = git(ctx, w.dir, args...)
+				cancel()
+			}
+			w.s.stampWorktree(w.project, w.job, w.n, w.s.now())
+		}
+		w.mu.Lock()
+		keys := w.cacheKeys
+		w.cacheKeys = nil
+		w.mu.Unlock()
+		now := w.s.now()
+		for _, k := range keys {
+			w.s.stampCache(k, now)
+		}
+		w.s.free(w.project, w.job, w.n, keys)
+	})
 }
 
 func (s *Store) claim(project, job string) int {
@@ -142,9 +198,14 @@ func (s *Store) claim(project, job string) int {
 	return n
 }
 
-func (s *Store) free(project, job string, n int) {
+func (s *Store) free(project, job string, n int, cacheKeys []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for _, ck := range cacheKeys {
+		if s.active[ck]--; s.active[ck] <= 0 {
+			delete(s.active, ck)
+		}
+	}
 	k := project + "/" + job
 	delete(s.busy[k], n)
 	if len(s.busy[k]) == 0 {
@@ -184,6 +245,7 @@ func (s *Store) Acquire(ctx context.Context, project, job, commit string, j mani
 
 	n := s.claim(project, job)
 	w := &Workspace{s: s, project: project, job: job, cache: j.Cache, n: n,
+		workspaceRule: j.Workspace, keep: keep,
 		dir: filepath.Join(s.root, "ws", project, job, strconv.Itoa(n))}
 	if err := s.checkout(ctx, mirror, w.dir, commit); err != nil {
 		w.Release()
@@ -200,6 +262,7 @@ func (s *Store) Acquire(ctx context.Context, project, job, commit string, j mani
 		w.Release()
 		return nil, err
 	}
+	s.stampWorktree(project, job, n, s.now())
 	return w, nil
 }
 
@@ -328,12 +391,30 @@ func (w *Workspace) CacheMounts(keyFor func(manifest.CacheDir) (string, error)) 
 			default:
 				continue
 			}
-			host := filepath.Join(w.s.root, "cache", w.project, safeName(key), safeName(p))
+			safeKey := safeName(key)
+			w.holdCache(w.project + "/" + safeKey)
+			host := filepath.Join(w.s.root, "cache", w.project, safeKey, safeName(p))
 			if err := os.MkdirAll(host, 0o755); err != nil {
 				return nil, err
 			}
+			w.s.stampCache(w.project+"/"+safeKey, w.s.now())
 			mounts = append(mounts, contain.Mount{Host: host, Target: target})
 		}
 	}
 	return mounts, nil
+}
+
+// holdCache marks a cache key as in use by this Workspace until Release, so
+// Sweep never deletes it under a running job. It registers before the
+// directory is created: Sweep checks and deletes under the same lock.
+func (w *Workspace) holdCache(key string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if slices.Contains(w.cacheKeys, key) {
+		return
+	}
+	w.cacheKeys = append(w.cacheKeys, key)
+	w.s.mu.Lock()
+	w.s.active[key]++
+	w.s.mu.Unlock()
 }
