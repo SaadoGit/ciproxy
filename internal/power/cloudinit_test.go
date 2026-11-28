@@ -3,6 +3,8 @@ package power
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -210,4 +212,191 @@ func TestResolveWorkerToken_Precedence(t *testing.T) {
 	if err != nil || got != "from-fallback-token" {
 		t.Fatalf("resolveWorkerToken(fallback) = (%q, %v), want from-fallback-token", got, err)
 	}
+}
+
+// imdsChains are the two chains that guard cloud IMDS: Docker containers
+// (DOCKER-USER) and host processes of the worker user (OUTPUT, owner match).
+var imdsChains = []string{"DOCKER-USER", "OUTPUT"}
+
+// iptablesLine is one rendered `iptables -C <spec> || iptables -I <spec>` line.
+type iptablesLine struct{ chain, rule string }
+
+// renderedIMDSLines returns the idempotent IMDS rule lines in script order and
+// checks that each -C probes exactly the rule its -I inserts.
+func renderedIMDSLines(t *testing.T, script string) []iptablesLine {
+	t.Helper()
+	var lines []iptablesLine
+	for _, l := range strings.Split(script, "\n") {
+		if !strings.HasPrefix(l, "iptables -C ") {
+			continue
+		}
+		check, insert, ok := strings.Cut(strings.TrimPrefix(l, "iptables -C "), " 2>/dev/null || iptables -I ")
+		if !ok || check != insert {
+			t.Fatalf("iptables line is not an idempotent check-or-insert of one rule: %q", l)
+		}
+		chain, rule, _ := strings.Cut(insert, " ")
+		lines = append(lines, iptablesLine{chain, rule})
+	}
+	return lines
+}
+
+// applyIptables runs lines with real `-C || -I` semantics: a rule already in
+// the chain is skipped, a new one is inserted at position 1.
+func applyIptables(chains map[string][]string, lines []iptablesLine) {
+	for _, l := range lines {
+		if slices.Contains(chains[l.chain], l.rule) {
+			continue
+		}
+		chains[l.chain] = append([]string{l.rule}, chains[l.chain]...)
+	}
+}
+
+// verdict returns the target of the first rule in chain matching a packet to
+// dst, or "" when none matches. It understands only -d, -p, --dport and the
+// owner match, and fails on any other token so the oracle cannot silently
+// ignore part of a rule.
+func verdict(t *testing.T, chain []string, uid, dst, proto string, dport int) string {
+	t.Helper()
+	for _, rule := range chain {
+		f := strings.Fields(rule)
+		match, target := true, ""
+		for i := 0; i < len(f); i += 2 {
+			if i+1 >= len(f) {
+				t.Fatalf("odd token count in rule %q", rule)
+			}
+			k, v := f[i], f[i+1]
+			switch k {
+			case "-m":
+				if v != "owner" {
+					t.Fatalf("unknown match %q in rule %q", v, rule)
+				}
+			case "--uid-owner":
+				match = match && v == uid
+			case "-d":
+				match = match && v == dst
+			case "-p":
+				match = match && v == proto
+			case "--dport":
+				match = match && v == strconv.Itoa(dport)
+			case "-j":
+				target = v
+			default:
+				t.Fatalf("unknown token %q in rule %q", k, rule)
+			}
+		}
+		if match {
+			return target
+		}
+	}
+	return ""
+}
+
+func TestRenderCloudInit_IMDSBlockedButOCIDNSAllowed(t *testing.T) {
+	script, err := renderCloudInit(cloudInitParams{
+		WorkerID:         "oci-burst-1",
+		HubURL:           "http://hub.example.internal:7878",
+		WorkerToken:      "cpw_example_worker_token_012345",
+		TailscaleAuthKey: "tskey-auth-example-ephemeral-key",
+		BlockOCIMetadata: true,
+	})
+	if err != nil {
+		t.Fatalf("renderCloudInit: %v", err)
+	}
+	lines := renderedIMDSLines(t, script)
+	if len(lines) != 6 {
+		t.Fatalf("got %d IMDS iptables lines, want 6 (REJECT + tcp/53 + udp/53 per chain): %+v", len(lines), lines)
+	}
+
+	// The REJECT must be emitted before both ACCEPTs in each chain, because
+	// -I puts each later line above the earlier ones.
+	for _, chain := range imdsChains {
+		rejectAt, acceptAt := -1, []int{}
+		for i, l := range lines {
+			if l.chain != chain {
+				continue
+			}
+			switch {
+			case strings.HasSuffix(l.rule, "-j REJECT"):
+				rejectAt = i
+			case strings.HasSuffix(l.rule, "--dport 53 -j ACCEPT"):
+				acceptAt = append(acceptAt, i)
+			}
+		}
+		if rejectAt < 0 || len(acceptAt) != 2 {
+			t.Fatalf("%s: want one REJECT and two port-53 ACCEPT lines, got %+v", chain, lines)
+		}
+		for _, a := range acceptAt {
+			if a < rejectAt {
+				t.Fatalf("%s: ACCEPT line %d is emitted before REJECT line %d, so -I would put REJECT above it", chain, a, rejectAt)
+			}
+		}
+	}
+
+	type pkt struct {
+		proto string
+		dport int
+		want  string
+	}
+	pkts := []pkt{
+		{"udp", 53, "ACCEPT"},
+		{"tcp", 53, "ACCEPT"},
+		{"tcp", 80, "REJECT"},
+		{"tcp", 443, "REJECT"},
+		{"udp", 123, "REJECT"},
+		{"udp", 5353, "REJECT"},
+		{"icmp", 0, "REJECT"},
+	}
+	check := func(t *testing.T, chains map[string][]string) {
+		t.Helper()
+		for _, chain := range imdsChains {
+			if n := len(chains[chain]); n != 3 {
+				t.Fatalf("%s holds %d IMDS rules, want 3 (no duplicates): %q", chain, n, chains[chain])
+			}
+			if !strings.HasSuffix(chains[chain][2], "-j REJECT") {
+				t.Fatalf("%s: REJECT is not below both ACCEPTs: %q", chain, chains[chain])
+			}
+			for _, p := range pkts {
+				if got := verdict(t, chains[chain], "ciproxy-worker", "169.254.169.254", p.proto, p.dport); got != p.want {
+					t.Errorf("%s: %s/%d to 169.254.169.254 from ciproxy-worker = %q, want %q", chain, p.proto, p.dport, got, p.want)
+				}
+				// Other destinations are untouched.
+				if got := verdict(t, chains[chain], "ciproxy-worker", "192.0.2.1", p.proto, p.dport); got != "" {
+					t.Errorf("%s: %s/%d to 192.0.2.1 matched %q, want no IMDS rule", chain, p.proto, p.dport, got)
+				}
+			}
+		}
+		// The OUTPUT rules apply only to the worker user.
+		if got := verdict(t, chains["OUTPUT"], "root", "169.254.169.254", "tcp", 80); got != "" {
+			t.Errorf("OUTPUT: root tcp/80 to IMDS matched %q, want no rule (owner match)", got)
+		}
+	}
+
+	t.Run("fresh boot", func(t *testing.T) {
+		chains := map[string][]string{}
+		applyIptables(chains, lines)
+		check(t, chains)
+	})
+	t.Run("re-run is a no-op", func(t *testing.T) {
+		chains := map[string][]string{}
+		applyIptables(chains, lines)
+		before := map[string][]string{}
+		for k, v := range chains {
+			before[k] = slices.Clone(v)
+		}
+		applyIptables(chains, lines)
+		for _, chain := range imdsChains {
+			if !slices.Equal(before[chain], chains[chain]) {
+				t.Fatalf("%s changed on re-run: %q -> %q", chain, before[chain], chains[chain])
+			}
+		}
+		check(t, chains)
+	})
+	t.Run("re-run after failing part-way", func(t *testing.T) {
+		for stop := range len(lines) {
+			chains := map[string][]string{}
+			applyIptables(chains, lines[:stop])
+			applyIptables(chains, lines)
+			check(t, chains)
+		}
+	})
 }
