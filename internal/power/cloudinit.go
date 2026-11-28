@@ -79,9 +79,20 @@ func renderCloudInit(p cloudInitParams) (string, error) {
 	// DOCKER-USER chain) and host ciproxy-worker processes (OUTPUT chain), so
 	// container jobs on OCI and Hetzner cannot read cloud-init user_data
 	// (containing Tailscale/worker secrets) or instance metadata (I8).
+	// On OCI the same address is also the VCN DNS resolver, so port 53 stays
+	// open. `iptables -I` inserts at position 1: the REJECT goes in first and
+	// each ACCEPT lands above it; a re-run after a failure part-way through
+	// keeps that order.
 	b.WriteString("iptables -N DOCKER-USER 2>/dev/null || true\n")
-	b.WriteString("iptables -C DOCKER-USER -d 169.254.169.254 -j REJECT 2>/dev/null || iptables -I DOCKER-USER -d 169.254.169.254 -j REJECT\n")
-	b.WriteString("iptables -C OUTPUT -m owner --uid-owner ciproxy-worker -d 169.254.169.254 -j REJECT 2>/dev/null || iptables -I OUTPUT -m owner --uid-owner ciproxy-worker -d 169.254.169.254 -j REJECT\n")
+	for _, chain := range []string{"DOCKER-USER", "OUTPUT -m owner --uid-owner ciproxy-worker"} {
+		for _, rule := range []string{
+			"-d 169.254.169.254 -j REJECT",
+			"-d 169.254.169.254 -p tcp --dport 53 -j ACCEPT",
+			"-d 169.254.169.254 -p udp --dport 53 -j ACCEPT",
+		} {
+			b.WriteString("iptables -C " + chain + " " + rule + " 2>/dev/null || iptables -I " + chain + " " + rule + "\n")
+		}
+	}
 	b.WriteString("\n")
 
 	b.WriteString("case \"$(uname -m)\" in\n")
