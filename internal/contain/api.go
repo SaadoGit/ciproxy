@@ -77,9 +77,11 @@ type Entry struct {
 	Label string `json:"label,omitempty"`
 }
 
-// Mount is one bind mount for container mode (the cache paths of §5.3 step 6).
+// Mount is one `-v Host:Target` of container mode (the cache paths of §5.3
+// step 6): a bind mount, or a Docker named volume, which Docker creates on
+// first use (R6-10).
 type Mount struct {
-	Host   string // absolute host directory
+	Host   string // absolute host directory, or a Docker volume name
 	Target string // absolute path inside the container
 }
 

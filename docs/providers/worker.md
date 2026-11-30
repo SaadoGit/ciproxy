@@ -100,6 +100,13 @@ A job's [`cache`](../manifest.md#cache) paths are kept warm in two different way
   it (`waiting for cache … in use by another job on this worker` in its log), taking all its keys at once, and its
   timeout starts only when it runs.
 
+  On a **Windows** worker each such path is a Docker named volume instead (`ciproxy-cache-<key hash>-<path hash>`):
+  Docker Desktop's engine is a Linux VM, and a bind-mounted NTFS folder is about 180× slower than a volume for
+  small-file work. `work/cache/<project>/<key>` keeps only the key's stamp for the janitor, which sizes the volumes,
+  counts them against `max_work_gb`, removes them with their key, and removes volumes whose key is gone. Set
+  `max_work_gb` on a Windows worker: Docker Desktop's virtual disk may not shrink when files are deleted, so the
+  free-disk floor alone is a poor guard there.
+
 Caches are local to the machine; there is no cache sync between workers.
 
 ## Docker mode

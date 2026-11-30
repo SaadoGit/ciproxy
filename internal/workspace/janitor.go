@@ -10,10 +10,17 @@ package workspace
 //
 // Entries without a stamp (made before R6-6) fall back to the directory's
 // modification time.
+//
+// With cache volumes (R6-10) a key's bytes are in its Docker volumes, named
+// with volumeKeyPrefix, while its directory holds only the bookkeeping. Sweep
+// sizes them once, counts them in UsedBytes, removes them with their key, and
+// removes the volumes of keys that have no directory and no holder (orphans:
+// a removal that failed, a wiped work directory).
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -21,6 +28,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ciproxy/ciproxy/internal/contain"
 )
 
 // SweepOptions are the limits of one Sweep. A zero limit is disabled.
@@ -37,7 +46,69 @@ type SweepReport struct {
 	RemovedWorktrees int
 	RemovedCaches    int
 	ReclaimedBytes   int64
-	UsedBytes        int64 // bytes under ws/ + cache/ after the sweep
+	UsedBytes        int64 // bytes under ws/ + cache/ (and cache volumes) after the sweep
+}
+
+// keyVolumes are the cache volumes of one key hash in a Sweep's snapshot.
+type keyVolumes struct {
+	names []string
+	bytes int64
+}
+
+// groupVolumes groups volume sizes by the key hash in their names.
+func groupVolumes(sizes map[string]int64) map[string]*keyVolumes {
+	out := map[string]*keyVolumes{}
+	for name, n := range sizes {
+		rest, ok := strings.CutPrefix(name, contain.CacheVolumePrefix)
+		if !ok {
+			continue
+		}
+		hash, _, _ := strings.Cut(rest, "-")
+		kv := out[hash]
+		if kv == nil {
+			kv = &keyVolumes{}
+			out[hash] = kv
+		}
+		kv.names = append(kv.names, name)
+		kv.bytes += n
+	}
+	for _, kv := range out {
+		sort.Strings(kv.names)
+	}
+	return out
+}
+
+// removeOrphanVolumes deletes the volumes of a key hash unless a running job
+// holds that key. CacheMounts waits for the key until the removal ends.
+func (s *Store) removeOrphanVolumes(ctx context.Context, hash string, kv *keyVolumes) (bytes int64, removed bool, err error) {
+	s.mu.Lock()
+	for k := range s.active {
+		if volumeKeyHash(k) == hash {
+			s.mu.Unlock()
+			return 0, false, nil
+		}
+	}
+	s.removing[hash] = true
+	s.mu.Unlock()
+	err = s.removeVolumes(ctx, hash, kv)
+	if err != nil {
+		return 0, false, err
+	}
+	return kv.bytes, true, nil
+}
+
+// removeVolumes deletes kv's volumes, then lets CacheMounts take the key
+// marked as removing again.
+func (s *Store) removeVolumes(ctx context.Context, hash string, kv *keyVolumes) error {
+	err := s.vols.Remove(ctx, kv.names)
+	s.mu.Lock()
+	delete(s.removing, hash)
+	s.wakeWaitersLocked()
+	s.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("workspace: remove cache volumes: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) stampWorktree(project, job string, n int, now time.Time) {
@@ -249,7 +320,10 @@ func (s *Store) removeEmptyParents(e wsEntry) {
 // Under the store lock it atomically moves the directory into cache/.trash/
 // and removes the stamp, then releases the lock before measuring and deleting
 // the files so Acquire/Release/CacheMounts on other jobs never stall on disk IO.
-func (s *Store) evictCache(ctx context.Context, e cacheEntry) (bytes int64, evicted bool, err error) {
+// The key's volumes (kv, nil when none or unknown) go after the directory;
+// CacheMounts waits for the key until they are gone. A failed volume removal
+// still evicts the directory: the next Sweep removes them as orphans.
+func (s *Store) evictCache(ctx context.Context, e cacheEntry, kv *keyVolumes) (bytes int64, evicted bool, err error) {
 	trashRoot := filepath.Join(s.root, "cache", ".trash")
 	_ = os.MkdirAll(trashRoot, 0o755)
 	trashDir := filepath.Join(trashRoot, e.project+"-"+e.key+"-"+strconv.FormatInt(time.Now().UnixNano(), 10))
@@ -271,13 +345,23 @@ func (s *Store) evictCache(ctx context.Context, e cacheEntry) (bytes int64, evic
 		return 0, false, err
 	}
 	_ = os.Remove(e.stamp)
+	hash := volumeKeyHash(e.project + "/" + e.key)
+	if kv != nil {
+		s.removing[hash] = true
+	}
 	s.mu.Unlock()
 
-	bytes = dirSize(ctx, trashDir) + stampBytes
-	if err := removeAllWritable(trashDir); err != nil {
-		return 0, false, err
+	var volErr error
+	if kv != nil {
+		if volErr = s.removeVolumes(ctx, hash, kv); volErr == nil {
+			bytes += kv.bytes
+		}
 	}
-	return bytes, true, nil
+	bytes += dirSize(ctx, trashDir) + stampBytes
+	if err := removeAllWritable(trashDir); err != nil {
+		return 0, false, errors.Join(volErr, err)
+	}
+	return bytes, true, volErr
 }
 
 // Sweep keeps ws/ and cache/ inside the limits of opt. It never touches a busy
@@ -285,8 +369,9 @@ func (s *Store) evictCache(ctx context.Context, e cacheEntry) (bytes int64, evic
 // WSTTL; then, while over MaxWorkBytes or under MinFreeDiskBytes, the other
 // worktrees (burst slots n>0 before primary slots, oldest first), and only
 // then cache keys, oldest first. It stops as soon as the limits hold or
-// nothing evictable is left; the first error of a failed removal is returned
-// with the report of what did go.
+// nothing evictable is left; the errors of failed removals are returned
+// with the report of what did go. With cache volumes, orphan volumes go first
+// on every Sweep, and a key's volumes go with its directory.
 func (s *Store) Sweep(ctx context.Context, opt SweepOptions) (SweepReport, error) {
 	var rep SweepReport
 	var errs []error
@@ -297,6 +382,45 @@ func (s *Store) Sweep(ctx context.Context, opt SweepOptions) (SweepReport, error
 
 	// Clean any leftover cache/.trash from a previously interrupted sweep.
 	_ = removeAllWritable(filepath.Join(s.root, "cache", ".trash"))
+
+	// One snapshot of the cache volumes (R6-10), taken before the cache
+	// directories are listed: a volume whose key had a directory then is no
+	// orphan. Without it the volumes are left alone this time.
+	var vols map[string]*keyVolumes
+	if s.vols != nil {
+		sizes, err := s.vols.Sizes(ctx)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("workspace: cache volumes: %w", err))
+		} else {
+			vols = groupVolumes(sizes)
+		}
+	}
+	if vols != nil {
+		known := map[string]bool{}
+		for _, e := range s.listCaches() {
+			known[volumeKeyHash(e.project+"/"+e.key)] = true
+		}
+		hashes := make([]string, 0, len(vols))
+		for h := range vols {
+			if !known[h] {
+				hashes = append(hashes, h)
+			}
+		}
+		sort.Strings(hashes)
+		for _, h := range hashes {
+			if ctx.Err() != nil {
+				return rep, ctx.Err()
+			}
+			b, ok, err := s.removeOrphanVolumes(ctx, h, vols[h])
+			if err != nil {
+				errs = append(errs, err)
+			}
+			if ok {
+				rep.ReclaimedBytes += b
+				delete(vols, h)
+			}
+		}
+	}
 
 	evictWS := func(e wsEntry, cutoff time.Time) bool {
 		b, ok, err := s.evictWorktree(ctx, e, cutoff)
@@ -331,6 +455,9 @@ func (s *Store) Sweep(ctx context.Context, opt SweepOptions) (SweepReport, error
 	}
 
 	rep.UsedBytes = dirSize(ctx, filepath.Join(s.root, "ws")) + dirSize(ctx, filepath.Join(s.root, "cache"))
+	for _, kv := range vols {
+		rep.UsedBytes += kv.bytes
+	}
 	if ctx.Err() != nil {
 		return rep, ctx.Err()
 	}
@@ -392,7 +519,7 @@ func (s *Store) Sweep(ctx context.Context, opt SweepOptions) (SweepReport, error
 			if ctx.Err() != nil {
 				return rep, ctx.Err()
 			}
-			b, ok, err := s.evictCache(ctx, e)
+			b, ok, err := s.evictCache(ctx, e, vols[volumeKeyHash(e.project+"/"+e.key)])
 			if err != nil {
 				errs = append(errs, err)
 			}
