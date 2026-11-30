@@ -96,6 +96,9 @@ A job's [`cache`](../manifest.md#cache) paths are kept warm in two different way
   outlive a changed lockfile needs the job to clear it itself.
 - **Container job:** each relative or absolute path is a bind mount from `work/cache/<project>/<key>/…`, where `<key>` is the
   rendered key template. A changed key starts that cache cold. A `~` path is skipped (there is no home inside an image).
+  A key is held by one job at a time: on a worker with `slots` above 1, a second job that needs a key in use waits for
+  it (`waiting for cache … in use by another job on this worker` in its log), taking all its keys at once, and its
+  timeout starts only when it runs.
 
 Caches are local to the machine; there is no cache sync between workers.
 

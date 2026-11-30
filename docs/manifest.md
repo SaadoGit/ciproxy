@@ -153,7 +153,8 @@ Directories kept warm between runs, so a build starts from its previous output.
 - **On a worker (native):** the listed paths stay in place across `clean`; the key is not used.
 - **On a worker (container):** each path is a bind mount from `work/cache/<project>/<key>/…` under the worker's work
   directory, so a changed key (a lockfile bump) starts cold. A `~` path has no home inside an image and is skipped: that
-  cache stays cold.
+  cache stays cold. A key is one job's at a time: a second job on the same worker that needs it waits (its log says so)
+  until the first ends, so two jobs never write one cache directory together.
 - **On a hosted provider:** one provider cache step built from `ciproxy exec <job> --plan`:
   `key = ciproxy-<job>-<os>-<arch>-<hash of all entry keys>`, `restore-keys = ciproxy-<job>-<os>-<arch>-`, `paths` = the
   union of every entry's paths. A lockfile bump restores the previous cache instead of starting empty.

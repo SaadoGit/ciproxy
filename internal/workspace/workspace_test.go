@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -316,7 +317,7 @@ func TestWorkspace_CacheMounts(t *testing.T) {
 	}})
 	defer w.Release()
 
-	mounts, err := w.CacheMounts(func(c manifest.CacheDir) (string, error) { return c.Key, nil })
+	mounts, err := w.CacheMounts(context.Background(), func(c manifest.CacheDir) (string, error) { return c.Key, nil }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,5 +368,82 @@ func TestWorkspace_RejectsBadInput(t *testing.T) {
 	}
 	if w := e.acquire(c1, manifest.Job{}); w.Index() != 0 {
 		t.Errorf("failed Acquires leaked an index: next is %d", w.Index())
+	}
+}
+
+// Two concurrent jobs of one worker never share a cache directory: the second
+// waits, says so once, and mounts it when the first releases (a race on a
+// shared Android SDK install corrupted both jobs live).
+func TestWorkspace_CacheKeyIsOneJobsAtATime(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit("one", map[string]string{"src.txt": "v1\n"})
+	e.deliver(c1)
+	keyed := func(keys ...string) manifest.Job {
+		var j manifest.Job
+		for _, k := range keys {
+			j.Cache = append(j.Cache, manifest.CacheDir{Key: k, Paths: []string{"c-" + k}})
+		}
+		return j
+	}
+	render := func(c manifest.CacheDir) (string, error) { return c.Key, nil }
+	mount := func(w *Workspace, ctx context.Context) (<-chan error, *[]string) {
+		var waited []string
+		done := make(chan error, 1)
+		go func() {
+			_, err := w.CacheMounts(ctx, render, func(keys []string) { waited = append(waited, keys...) })
+			done <- err
+		}()
+		return done, &waited
+	}
+	settled := func(ch <-chan error) (error, bool) {
+		select {
+		case err := <-ch:
+			return err, true
+		case <-time.After(200 * time.Millisecond):
+			return nil, false
+		}
+	}
+
+	first := e.acquire(c1, keyed("sdk"))
+	if _, err := first.CacheMounts(context.Background(), render, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A burst job of the same job needs sdk and its own key: it waits for
+	// sdk and, while waiting, holds neither.
+	second := e.acquire(c1, keyed("own", "sdk"))
+	defer second.Release()
+	done, waited := mount(second, context.Background())
+	if _, ok := settled(done); ok {
+		t.Fatal("the second job mounted a cache key the first still holds")
+	}
+	third := e.acquireJob("other", c1, keyed("own"))
+	if _, err := third.CacheMounts(context.Background(), render, nil); err != nil {
+		t.Fatalf("a waiting job held a key it had not got all of its keys for: %v", err)
+	}
+	third.Release()
+
+	// A canceled wait takes nothing.
+	ctx, cancel := context.WithCancel(context.Background())
+	fourth := e.acquireJob("fourth", c1, keyed("sdk"))
+	defer fourth.Release()
+	canceled, _ := mount(fourth, ctx)
+	cancel()
+	if err, ok := settled(canceled); !ok || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled wait = %v (returned %v), want context.Canceled", err, ok)
+	}
+
+	first.Release()
+	err, ok := settled(done)
+	if !ok || err != nil {
+		t.Fatalf("after release: returned %v, err %v; want the second job to mount", ok, err)
+	}
+	if len(*waited) != 1 || (*waited)[0] != "example-app/sdk" {
+		t.Fatalf("onWait got %v, want once [example-app/sdk]", *waited)
+	}
+	e.store.mu.Lock()
+	held := e.store.active["example-app/sdk"]
+	e.store.mu.Unlock()
+	if held != 1 {
+		t.Fatalf("sdk held %d times, want 1 (the canceled waiter took nothing)", held)
 	}
 }

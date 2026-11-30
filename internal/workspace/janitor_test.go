@@ -176,7 +176,7 @@ func newBudgetEnv(t *testing.T) *budgetEnv {
 	for i, key := range []string{"old1", "old2"} {
 		setClock(e.store, 50+10*i)
 		d := e.acquireJob("d"+string(rune('1'+i)), c1, manifest.Job{Cache: []manifest.CacheDir{{Key: key, Paths: []string{"cdir"}}}})
-		mounts, err := d.CacheMounts(func(c manifest.CacheDir) (string, error) { return c.Key, nil })
+		mounts, err := d.CacheMounts(context.Background(), func(c manifest.CacheDir) (string, error) { return c.Key, nil }, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -186,7 +186,7 @@ func newBudgetEnv(t *testing.T) *budgetEnv {
 
 	setClock(e.store, 3000)
 	c := e.acquireJob("c", c1, manifest.Job{Cache: []manifest.CacheDir{{Key: "active", Paths: []string{"cdir"}}}})
-	mounts, err := c.CacheMounts(func(c manifest.CacheDir) (string, error) { return c.Key, nil })
+	mounts, err := c.CacheMounts(context.Background(), func(c manifest.CacheDir) (string, error) { return c.Key, nil }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
