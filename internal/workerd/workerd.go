@@ -546,7 +546,9 @@ func (w *worker) sample() wire.WorkerLoad {
 	}
 	minMem := int64(w.opt.MinFreeMemMB)
 	minDisk := int64(w.opt.MinFreeDiskGB) * 1024
-	if minDisk > 0 && s.DiskFreeMB < minDisk {
+	// Under the floor, or still latched low inside the band: only a sweep to
+	// the resume level gives the worker its work back while it is idle.
+	if minDisk > 0 && (s.DiskFreeMB < minDisk || (w.diskLow && s.DiskFreeMB < resumeDisk(minDisk))) {
 		last := w.lastSweepNs.Load()
 		if last == 0 || w.now().Sub(time.Unix(0, last)) >= diskSweepCooldown {
 			w.triggerSweep()
@@ -568,7 +570,7 @@ func (w *worker) sample() wire.WorkerLoad {
 	}
 	if minDisk > 0 && s.DiskFreeMB < minDisk {
 		w.diskLow = true
-	} else if minDisk == 0 || s.DiskFreeMB >= minDisk+minDisk/4 {
+	} else if minDisk == 0 || s.DiskFreeMB >= resumeDisk(minDisk) {
 		w.diskLow = false
 	}
 	dockerBad := w.opt.DockerOnly && !w.hasDocker()
@@ -584,6 +586,11 @@ func (w *worker) sample() wire.WorkerLoad {
 	w.load = wire.WorkerLoad{CPU: s.CPU, MemFreeMB: s.MemFreeMB, DiskFreeMB: s.DiskFreeMB, Accepting: acc, Reason: reason}
 	return w.load
 }
+
+// resumeDisk is the free disk at which a worker latched "disk low" accepts
+// again: a quarter above the floor. The janitor sweeps to this level, not to
+// the floor, or an idle worker would stay refused with nothing left to free it.
+func resumeDisk(floor int64) int64 { return floor + floor/4 }
 
 func (w *worker) hasLiveJobs() bool {
 	w.mu.Lock()
@@ -638,7 +645,7 @@ func (w *worker) runSweep(ctx context.Context) {
 }
 
 // sweepLocked evicts worktrees and caches to the limits, then prunes Docker
-// when it is over docker_max_gb or the disk is still under its floor. Dangling
+// when it is over docker_max_gb or the disk is still under its resume level. Dangling
 // prune runs first; aggressive prune (-af) runs only if still over budget AND
 // no jobs are live, so an active multi-step container job never loses its image.
 // The caller holds sweepMu.
@@ -647,7 +654,7 @@ func (w *worker) sweepLocked(ctx context.Context) {
 	o := w.opt
 	rep, err := w.ws.Sweep(ctx, workspace.SweepOptions{
 		MaxWorkBytes:     int64(o.MaxWorkGB) << 30,
-		MinFreeDiskBytes: int64(o.MinFreeDiskGB) << 30,
+		MinFreeDiskBytes: resumeDisk(int64(o.MinFreeDiskGB) << 30),
 		WSTTL:            o.WSTTL,
 		Now:              w.now(),
 		DiskFree: func() (int64, error) {
@@ -666,7 +673,7 @@ func (w *worker) sweepLocked(ctx context.Context) {
 				}
 			}
 			if o.MinFreeDiskGB > 0 {
-				if s, lerr := o.Load(w.workDir); lerr == nil && s.DiskFreeMB < int64(o.MinFreeDiskGB)*1024 {
+				if s, lerr := o.Load(w.workDir); lerr == nil && s.DiskFreeMB < resumeDisk(int64(o.MinFreeDiskGB)*1024) {
 					return true
 				}
 			}

@@ -303,6 +303,8 @@ worker:
 | `work_dir` | `work` | Relative to the config home unless absolute. Holds mirrors, checkouts, caches, the log spool and the lease journal. |
 | `max_cpu` | `0.85` | In `(0, 1]`; `1` turns the CPU check off. The CPU load fraction from which the worker **stops accepting new jobs**: the 1-minute load average divided by the number of CPUs on Linux and macOS, the busy fraction of CPU time on Windows, never above 1. |
 | `min_free_mem_mb` | `2048` | Not negative. Free memory below which the worker stops accepting. |
+| `max_work_gb` | `0` (off) | GiB cap on `work/ws` + `work/cache`; the janitor evicts idle worktrees, then the oldest cache keys, to stay under it. |
+| `min_free_disk_gb` | `0` (off) | Free-disk floor of the `work_dir` volume. Under it the worker stops accepting (`disk low`) and accepts again at 1.25 × the floor; the janitor evicts worktrees, then the oldest cache keys, then prunes Docker images, until free space reaches that resume level. Space held by other programs (another project's Docker volumes, a leaked container) is not the janitor's to free. |
 
 ### Load thresholds: a worker that has stopped accepting
 

@@ -395,3 +395,45 @@ func TestWorker_ContainerFallbackNativeRunsWithoutDocker(t *testing.T) {
 		t.Fatal("cache mounts were allocated for a job that ran natively")
 	}
 }
+
+// A worker latched "disk low" accepts again only at 1.25 × the floor, so the
+// janitor must sweep to that level: stopping at the floor left an idle worker
+// refused for good, with free space parked inside the hysteresis band.
+func TestSweep_ReachesTheResumeLevelNotJustTheFloor(t *testing.T) {
+	var wt string
+	dip := true
+	load := func(string) (sysload.Sample, error) {
+		mb := int64(20000)
+		switch {
+		case dip:
+			mb = 5000
+		case fileExists(wt):
+			mb = 11000 // above the 10240 MB floor, below the 12800 MB resume level
+		}
+		return sysload.Sample{CPU: 0.1, MemFreeMB: 8192, DiskFreeMB: mb}, nil
+	}
+	w, _ := janitorWorker(t, Options{MinFreeDiskGB: 10, Load: load})
+	wt = staleWorktree(t, w.workDir, "example-app", "fast", 1, time.Minute) // within any TTL
+
+	if got := w.sample(); got.Accepting || got.Reason != "disk low" {
+		t.Fatalf("dip sample = %+v, want not accepting (disk low)", got)
+	}
+	<-w.sweepCh
+	dip = false // a job ended and freed space, but not enough to accept
+
+	if got := w.sample(); got.Accepting {
+		t.Fatalf("band sample = %+v, want still latched", got)
+	}
+	select {
+	case <-w.sweepCh:
+	default:
+		t.Fatal("a worker latched inside the band did not ask for a sweep")
+	}
+	w.runSweep(context.Background())
+	if fileExists(wt) {
+		t.Fatal("the sweep stopped at the floor: the worktree that holds the band survived")
+	}
+	if got := w.sample(); !got.Accepting || got.Reason != "" {
+		t.Fatalf("sample after the sweep = %+v, want accepting", got)
+	}
+}
