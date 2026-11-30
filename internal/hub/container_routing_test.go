@@ -148,3 +148,53 @@ func TestContainerRouting_SleepingDockerOnlyWorkerWakesOnlyForContainerJobs(t *t
 		t.Fatalf("wakes after container job = %d, want 1", w)
 	}
 }
+
+// R6-9: a Windows worker with a Linux Docker daemon runs linux/amd64
+// container legs on that platform, and native linux legs never reach it.
+func TestContainerRouting_DaemonPlatformOfWindowsWorker(t *testing.T) {
+	hello := func(t *testing.T, h *harness) {
+		t.Helper()
+		caps := wire.WorkerCaps{OS: "windows", Arch: "amd64", Docker: true, ContainerPlatform: "linux/amd64", Slots: 1}
+		if _, err := h.db.WorkerHello(context.Background(), store.Hello{ProviderID: "win-1", BootID: "boot-1",
+			Caps: caps, Load: wire.WorkerLoad{Accepting: true}, Now: h.clock.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		h.hub.Changed()
+	}
+	linuxContainer := "version: 1\nproject: example-app\njobs:\n  fast:\n    requires: {os: linux, arch: amd64}\n    container: {image: example/build:1}\n    run: [\"make test\"]\n"
+	linuxNative := "version: 1\nproject: example-app\njobs:\n  fast:\n    requires: {os: linux, arch: amd64}\n    run: [\"make test\"]\n"
+
+	h := newHarness(t)
+	ctrWorker(h, "win-1", 50)
+	h.start()
+	hello(t, h)
+	runID := h.submit(h.commit(map[string]string{".ciproxy.yaml": linuxContainer}), "fast", "main")
+	h.until("run passed", time.Second, func() bool { return h.run(runID).State == wire.RunPassed })
+	a := h.run(runID).Legs[0].Attempts[0]
+	if a.Provider != "win-1" || a.Platform != "linux/amd64" {
+		t.Fatalf("attempt on %s as %s, want win-1 as linux/amd64", a.Provider, a.Platform)
+	}
+	var st wire.Status
+	if code := h.call("GET", "/v1/status", nil, &st); code != 200 {
+		t.Fatalf("GET status: %d", code)
+	}
+	var shown []string
+	for _, p := range st.Providers {
+		if p.ID == "win-1" {
+			shown = p.Platforms
+		}
+	}
+	if len(shown) != 2 || shown[0] != "windows/amd64" || shown[1] != "linux/amd64" {
+		t.Fatalf("status platforms = %v, want [windows/amd64 linux/amd64]", shown)
+	}
+
+	h = newHarness(t)
+	ctrWorker(h, "win-1", 50)
+	h.start()
+	hello(t, h)
+	runID = h.submit(h.commit(map[string]string{".ciproxy.yaml": linuxNative}), "fast", "main")
+	settle()
+	if l := h.leg(runID, "fast"); l.State != wire.LegQueued || len(l.Attempts) != 0 {
+		t.Fatalf("native linux leg = %s with %d attempts, want queued with none", l.State, len(l.Attempts))
+	}
+}

@@ -112,7 +112,7 @@ var (
 
 	sweepTries = 6 // attempts of the startup sweep (about 8s of backoff in all)
 
-	dockerAvailable = contain.DockerAvailable
+	dockerProbe     = contain.DockerServerPlatform
 	sweep           = contain.Sweep
 	dockerDiskUsage = contain.DockerDiskUsage
 	dockerPrune     = contain.DockerPrune
@@ -161,6 +161,8 @@ type worker struct {
 	memLow   bool
 	diskLow  bool
 	dockerAt time.Time
+	// dockerPlat is the daemon's "os/arch" at the last probe (sync goroutine only).
+	dockerPlat string
 	// docker is the last probe; the janitor and the job goroutines read it.
 	docker atomic.Bool
 
@@ -482,11 +484,13 @@ func (w *worker) request() wire.SyncRequest {
 	osName, arch := execjob.HostPlatform()
 	now := w.now()
 	if w.dockerAt.IsZero() || now.Sub(w.dockerAt) >= dockerEvery {
-		w.docker.Store(dockerAvailable())
-		w.dockerAt = now
+		plat, ok := dockerProbe()
+		w.docker.Store(ok)
+		w.dockerPlat, w.dockerAt = plat, now
 	}
 	req := wire.SyncRequest{Version: w.opt.Version, Load: w.sample(), Leases: []wire.LeaseReport{},
-		Caps: wire.WorkerCaps{OS: osName, Arch: arch, Docker: w.hasDocker(), DockerOnly: w.opt.DockerOnly, Tags: w.opt.Tags, Slots: w.opt.Slots}}
+		Caps: wire.WorkerCaps{OS: osName, Arch: arch, Docker: w.hasDocker(), DockerOnly: w.opt.DockerOnly,
+			ContainerPlatform: containerPlatform(osName, arch, w.dockerPlat, w.hasDocker()), Tags: w.opt.Tags, Slots: w.opt.Slots}}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	req.Session, req.BootID = w.session, w.boot
@@ -509,6 +513,20 @@ func (w *worker) request() wire.SyncRequest {
 		slices.SortFunc(req.Leases, func(a, b wire.LeaseReport) int { return strings.Compare(a.ID, b.ID) })
 	}
 	return req
+}
+
+// containerPlatform is the Docker daemon's platform when it answers and is
+// not the host's own (R6-9): "" for a Linux host's engine, or for a Windows
+// engine running Windows containers.
+func containerPlatform(hostOS, hostArch, daemon string, up bool) string {
+	if !up || daemon == "" || daemon == hostOS+"/"+hostArch {
+		return ""
+	}
+	osName, arch, ok := strings.Cut(daemon, "/")
+	if !ok || osName == "" || arch == "" || strings.Contains(arch, "/") {
+		return ""
+	}
+	return daemon
 }
 
 // hasDocker is the last Docker probe (request refreshes it every dockerEvery).

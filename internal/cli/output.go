@@ -291,7 +291,11 @@ func printProviders(w io.Writer, ps []wire.ProviderStatus, detail bool) {
 					load = fmt.Sprintf("NOT accepting (cpu %.2f, mem free %d MB)", p.Worker.Load.CPU, p.Worker.Load.MemFreeMB)
 				}
 			}
-			extra = strings.TrimSpace(fmt.Sprintf("worker %s/%s %s seen %s %s", p.Worker.Caps.OS, p.Worker.Caps.Arch, load, stamp(p.Worker.LastSeenAt), extra))
+			plat := p.Worker.Caps.OS + "/" + p.Worker.Caps.Arch
+			if cp := p.Worker.Caps.ContainerPlatform; cp != "" {
+				plat += " +" + cp + " (docker)" // R6-9: container jobs only
+			}
+			extra = strings.TrimSpace(fmt.Sprintf("worker %s %s seen %s %s", plat, load, stamp(p.Worker.LastSeenAt), extra))
 		}
 		if pw := p.Power; pw != nil {
 			driver := pw.Driver

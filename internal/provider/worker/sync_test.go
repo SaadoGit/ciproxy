@@ -46,7 +46,7 @@ func TestSync_AssignAckRenewExpire(t *testing.T) {
 	}
 	as := rep.Assign[0]
 	if as.LeaseID != id || as.Project != "example-app" || as.Commit != commitSHA || as.Job.Name != jobName ||
-		as.TimeoutS != 1800 || !reflect.DeepEqual(as.Secrets, map[string]string{secretName: secretValue}) {
+		as.Platform != "linux/arm64" || as.TimeoutS != 1800 || !reflect.DeepEqual(as.Secrets, map[string]string{secretName: secretValue}) {
 		t.Fatalf("assignment = %+v", as)
 	}
 	a := e.attempt(id).Attempt

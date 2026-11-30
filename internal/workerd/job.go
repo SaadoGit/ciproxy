@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -144,19 +145,28 @@ func (w *worker) finish(j *job, spoolPath, outDir string) {
 // nowhere else.
 func (w *worker) execute(j *job, log io.Writer, outDir string) (execjob.Result, error) {
 	a := j.a
+	hasDocker := w.hasDocker()
+	osName, arch := execjob.HostPlatform()
+	// A leg routed to the Docker daemon's platform (R6-9) runs in its
+	// container or not at all: the host cannot run it natively.
+	foreign := a.Platform != "" && a.Platform != osName+"/"+arch
+	if foreign {
+		if a.Job.Container == nil || !hasDocker {
+			return execjob.Result{}, fmt.Errorf("the job needs %s, which this %s/%s worker offers only through a running Docker daemon", a.Platform, osName, arch)
+		}
+		osName, arch, _ = strings.Cut(a.Platform, "/")
+	}
 	ws, err := w.checkout(j)
 	if err != nil {
 		return execjob.Result{}, err
 	}
 	defer ws.Release()
 	var mounts []contain.Mount
-	hasDocker := w.hasDocker()
 	// A docker_only worker never falls back to native host execution even if
 	// Docker drops after assignment (R6-7).
-	noDocker := !hasDocker && !w.opt.DockerOnly
+	noDocker := !hasDocker && !w.opt.DockerOnly && !foreign
 	inContainer := a.Job.Container != nil && !(a.Job.Container.Fallback == manifest.ContainerFallbackNative && noDocker)
 	if inContainer {
-		osName, arch := execjob.HostPlatform()
 		mounts, err = ws.CacheMounts(func(c manifest.CacheDir) (string, error) {
 			key, _, _, err := execjob.Plan(manifest.Job{Name: a.Job.Name, Cache: []manifest.CacheDir{c}}, osName, arch, ws.Dir())
 			return key, err

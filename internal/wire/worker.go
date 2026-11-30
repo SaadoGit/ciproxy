@@ -17,12 +17,16 @@ type SyncRequest struct {
 // WorkerCaps is what the worker can run. Trust and priority are never
 // self-reported: they come from hub config (§2.2).
 type WorkerCaps struct {
-	OS         string   `json:"os"`
-	Arch       string   `json:"arch"`
-	Docker     bool     `json:"docker"`
-	DockerOnly bool     `json:"docker_only,omitempty"` // R6-7: only accept jobs with container != nil
-	Tags       []string `json:"tags"`
-	Slots      int      `json:"slots"`
+	OS         string `json:"os"`
+	Arch       string `json:"arch"`
+	Docker     bool   `json:"docker"`
+	DockerOnly bool   `json:"docker_only,omitempty"` // R6-7: only accept jobs with container != nil
+	// ContainerPlatform is the "os/arch" of the worker's Docker daemon when it
+	// differs from OS/Arch (a Linux engine on a Windows or macOS host): the
+	// worker also runs container jobs that require that platform (R6-9).
+	ContainerPlatform string   `json:"container_platform,omitempty"`
+	Tags              []string `json:"tags"`
+	Slots             int      `json:"slots"`
 }
 
 // WorkerLoad is the worker's current load; Accepting is computed on the
@@ -63,10 +67,13 @@ type SyncResponse struct {
 
 // Assignment is one lease handed to the worker.
 type Assignment struct {
-	LeaseID  string            `json:"lease_id"`
-	Project  string            `json:"project"`
-	Commit   string            `json:"commit"`
-	Job      manifest.Job      `json:"job"`     // the effective job; Job.Name is its name
+	LeaseID string       `json:"lease_id"`
+	Project string       `json:"project"`
+	Commit  string       `json:"commit"`
+	Job     manifest.Job `json:"job"` // the effective job; Job.Name is its name
+	// Platform is the "os/arch" the router chose. When it is not the worker's
+	// own, the job must run in a container on the Docker daemon (R6-9).
+	Platform string            `json:"platform,omitempty"`
 	Secrets  map[string]string `json:"secrets"` // only the job's declared secrets; never persisted
 	TimeoutS int64             `json:"timeout_s"`
 }

@@ -256,6 +256,7 @@ func (s *Server) send(ctx context.Context, pid string, epoch int64, d store.Atte
 		Project:  d.Run.Project,
 		Commit:   d.Run.CommitSHA,
 		Job:      d.Leg.JobSpec,
+		Platform: a.Platform,
 		Secrets:  secrets,
 		TimeoutS: int64(time.Duration(d.Leg.JobSpec.Timeout) / time.Second),
 	}, true, nil

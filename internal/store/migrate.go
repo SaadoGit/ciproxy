@@ -11,7 +11,7 @@ import (
 var schemaSQL string
 
 // schemaVersion is the PRAGMA user_version that schema.sql produces.
-const schemaVersion = 5
+const schemaVersion = 6
 
 // migrate1to2 adds the run registry texts (R6-3). ADD COLUMN appends, so a
 // migrated runs table has the same columns, in the same order, as a fresh one.
@@ -41,6 +41,11 @@ CREATE TABLE dynamic_providers (
 const migrate4to5 = `
 ALTER TABLE provider_health ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0;`
 
+// migrate5to6 adds the platform of a worker's Docker daemon when it is not
+// the host's (R6-9): a Windows worker running Linux containers.
+const migrate5to6 = `
+ALTER TABLE workers ADD COLUMN container_platform TEXT NOT NULL DEFAULT '';`
+
 // migrate brings the database to schemaVersion in one transaction: a fresh
 // database (user_version 0) gets schema.sql, earlier versions step through
 // their additive DDL migrations. A database already at schemaVersion is left
@@ -63,13 +68,15 @@ func migrate(ctx context.Context, write *sql.DB) error {
 	case 0:
 		step = schemaSQL
 	case 1:
-		step = migrate1to2 + "\n" + migrate2to3 + "\n" + migrate3to4 + "\n" + migrate4to5
+		step = migrate1to2 + "\n" + migrate2to3 + "\n" + migrate3to4 + "\n" + migrate4to5 + "\n" + migrate5to6
 	case 2:
-		step = migrate2to3 + "\n" + migrate3to4 + "\n" + migrate4to5
+		step = migrate2to3 + "\n" + migrate3to4 + "\n" + migrate4to5 + "\n" + migrate5to6
 	case 3:
-		step = migrate3to4 + "\n" + migrate4to5
+		step = migrate3to4 + "\n" + migrate4to5 + "\n" + migrate5to6
 	case 4:
-		step = migrate4to5
+		step = migrate4to5 + "\n" + migrate5to6
+	case 5:
+		step = migrate5to6
 	default:
 		return fmt.Errorf("store: database schema version %d is newer than this binary's %d", v, schemaVersion)
 	}

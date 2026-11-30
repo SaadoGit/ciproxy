@@ -73,7 +73,8 @@ CREATE TABLE workers (
   version TEXT NOT NULL DEFAULT '', os TEXT NOT NULL DEFAULT '', arch TEXT NOT NULL DEFAULT '', docker INTEGER NOT NULL DEFAULT 0,
   tags_json TEXT NOT NULL DEFAULT '[]', slots INTEGER NOT NULL DEFAULT 0, accepting INTEGER NOT NULL DEFAULT 0,
   cpu REAL, mem_free_mb INTEGER, disk_free_mb INTEGER, last_seen_at INTEGER,
-  docker_only INTEGER NOT NULL DEFAULT 0, reject_reason TEXT NOT NULL DEFAULT '');
+  docker_only INTEGER NOT NULL DEFAULT 0, reject_reason TEXT NOT NULL DEFAULT '',
+  container_platform TEXT NOT NULL DEFAULT '');
 
 CREATE TABLE dynamic_providers (
   id TEXT PRIMARY KEY,

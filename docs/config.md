@@ -330,6 +330,13 @@ falls.
 Docker jobs need the `docker` CLI on the worker's `PATH` and a running daemon; the worker probes it about once a minute and
 advertises `docker` only while it answers. The worker never fails closed for native jobs when Docker is absent.
 
+When the daemon runs containers for another platform than the host's — Docker Desktop's Linux engine on Windows, or
+Colima on a Mac — the worker also offers that platform (`worker windows/amd64 +linux/amd64 (docker)` in
+`ciproxy providers`), to **container jobs only**: a job with `requires: {os: linux, arch: amd64}` and a `container:`
+block can run on a Windows worker, a native Linux job never does. Nothing to configure: the worker reads the daemon's
+platform with the Docker probe. To keep such a worker off Linux jobs, switch its Docker engine off or to Windows
+containers.
+
 ## What `ciproxy init --local` writes
 
 ```yaml

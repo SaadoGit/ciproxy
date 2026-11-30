@@ -32,7 +32,7 @@ func init() {
 	// Tests run many short loops: shrink the pacing (they never run in parallel).
 	logEvery, retryFirst, retryMax, minSyncGap = 30*time.Millisecond, 10*time.Millisecond, 40*time.Millisecond, 5*time.Millisecond
 	fencePoll, shutdownGrace, staleWait = 20*time.Millisecond, 20*time.Second, 10*time.Second
-	dockerAvailable = func() bool { return false }
+	dockerProbe = func() (string, bool) { return "", false }
 }
 
 // scriptFor picks the entry written in the default job shell of this OS.

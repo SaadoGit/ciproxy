@@ -110,3 +110,51 @@ func TestRank_SleepingDockerOnlyWakesOnlyForContainerJobs(t *testing.T) {
 		t.Fatalf("container job: got (%s, %s), want (wake, vm-1)", d.Action, d.ProviderID)
 	}
 }
+
+// R6-9: a Windows worker whose Docker daemon runs Linux containers offers
+// linux/amd64 to container legs only.
+func TestRank_ContainerOnlyOffer(t *testing.T) {
+	windowsAmd := Platform{"windows", "amd64"}
+	host := func(docker bool) Candidate {
+		c := worker("win-1")
+		c.Docker = docker
+		c.Platforms = []PlatformOffer{
+			{Platform: windowsAmd, Admitted: true},
+			{Platform: linuxAmd, Admitted: true, ContainerOnly: true},
+		}
+		return c
+	}
+	leg := func(platforms []Platform, container, strict bool) Leg {
+		l := testLeg()
+		l.Platforms, l.HasContainer, l.Docker = platforms, container, strict
+		return l
+	}
+	tests := []struct {
+		name   string
+		leg    Leg
+		docker bool
+		want   Platform
+		wantOK bool
+	}{
+		{"strict container job takes the daemon platform", leg([]Platform{linuxAmd}, true, true), true, linuxAmd, true},
+		{"fallback-native container job takes it too", leg([]Platform{linuxAmd}, true, false), true, linuxAmd, true},
+		{"native job never takes it", leg([]Platform{linuxAmd}, false, false), true, Platform{}, false},
+		{"not while Docker is down", leg([]Platform{linuxAmd}, true, false), false, Platform{}, false},
+		{"a platform-free container job stays on the host", leg(nil, true, true), true, windowsAmd, true},
+		{"a native host job is unaffected", leg([]Platform{windowsAmd}, false, false), true, windowsAmd, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d := Rank(tc.leg, []Candidate{host(tc.docker)}, 0, now)
+			if !tc.wantOK {
+				if d.Action != Wait || len(d.Order) != 0 {
+					t.Fatalf("got (%s, order %v), want (wait, empty)", d.Action, d.Order)
+				}
+				return
+			}
+			if d.Action != Claim || d.Platform != tc.want {
+				t.Fatalf("got (%s, %v), want (claim, %v)", d.Action, d.Platform, tc.want)
+			}
+		})
+	}
+}

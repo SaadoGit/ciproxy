@@ -601,3 +601,46 @@ func TestWorker_WaitJobsBlocksUntilTheTableIsEmpty(t *testing.T) {
 		t.Fatalf("a stuck job held waitJobs for %s, want about %s", d, staleWait)
 	}
 }
+
+// R6-9: a leg routed to the Docker daemon's platform never runs on the host:
+// without a container (or without Docker) the worker refuses it before any
+// checkout, says why in the log, and posts no result.
+func TestWorker_ForeignPlatformNeverRunsNatively(t *testing.T) {
+	needShell(t)
+	h := newFakeHub(t)
+	h.give(testLease, scriptFor("echo ran > marker.txt", "Set-Content marker.txt ran"))
+	h.set(func() { h.assign[0].Platform = "plan9/mips" })
+	r := startWorker(t, h.opts(t, t.TempDir()))
+	eventually(t, "the complete log", func() bool { _, _, _, done := h.snapshot(); return done })
+
+	_, res, log, _ := h.snapshot()
+	if len(res) != 0 || !strings.Contains(log, "needs plan9/mips") {
+		t.Fatalf("results %+v, log %q; want none and the refusal", res, log)
+	}
+	h.mu.Lock()
+	bundles := h.bundles
+	h.mu.Unlock()
+	if bundles != 0 || fileExists(filepath.Join(r.jobDir(), "marker.txt")) {
+		t.Fatalf("bundles fetched %d, marker present %v; want no checkout and no run", bundles, fileExists(filepath.Join(r.jobDir(), "marker.txt")))
+	}
+}
+
+func TestContainerPlatform(t *testing.T) {
+	tests := []struct {
+		daemon string
+		up     bool
+		want   string
+	}{
+		{"linux/amd64", true, "linux/amd64"}, // Docker Desktop on a Windows host
+		{"windows/amd64", true, ""},          // Windows containers: the host itself
+		{"linux/amd64", false, ""},           // daemon down
+		{"", true, ""},
+		{"linux", true, ""},
+		{"linux/amd64/v2", true, ""},
+	}
+	for _, tc := range tests {
+		if got := containerPlatform("windows", "amd64", tc.daemon, tc.up); got != tc.want {
+			t.Errorf("containerPlatform(windows/amd64, %q, %v) = %q, want %q", tc.daemon, tc.up, got, tc.want)
+		}
+	}
+}
