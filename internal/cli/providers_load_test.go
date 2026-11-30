@@ -32,3 +32,13 @@ func TestPrintProviders_WorkerLoadReason(t *testing.T) {
 		}
 	}
 }
+
+func TestPrintProviders_WorkerContainerPlatform(t *testing.T) {
+	var out bytes.Buffer
+	printProviders(&out, []wire.ProviderStatus{{ID: "win-1", Type: "worker", Trust: "local", Healthy: true,
+		Worker: &wire.WorkerState{Caps: wire.WorkerCaps{OS: "windows", Arch: "amd64", Docker: true, ContainerPlatform: "linux/amd64"},
+			Load: wire.WorkerLoad{Accepting: true}}}}, false)
+	if got := out.String(); !strings.Contains(got, "worker windows/amd64 +linux/amd64 (docker) accepting") {
+		t.Fatalf("output %q, want both platforms", got)
+	}
+}

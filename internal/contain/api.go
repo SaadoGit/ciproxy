@@ -513,10 +513,21 @@ func lookPath(name string, env []string) (string, error) {
 // DockerAvailable reports whether `docker` is on PATH and its daemon answers.
 // workerd uses it for the Docker capability, and Docker tests use it to skip.
 func DockerAvailable() bool {
+	_, ok := DockerServerPlatform()
+	return ok
+}
+
+// DockerServerPlatform is the platform the Docker daemon runs containers on,
+// as "os/arch" in Go's vocabulary ("linux/amd64"), and whether the daemon
+// answers. On Windows and macOS it is usually a Linux VM's, not the host's.
+func DockerServerPlatform() (string, bool) {
 	bin, err := exec.LookPath("docker")
 	if err != nil {
-		return false
+		return "", false
 	}
-	_, err = dockerOut(bin, nil, "version", "--format", "{{.Server.Version}}")
-	return err == nil
+	out, err := dockerOut(bin, nil, "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}")
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(out), true
 }

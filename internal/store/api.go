@@ -689,15 +689,16 @@ func (db *DB) WorkerHello(ctx context.Context, in Hello) (Worker, error) {
 		if err != nil {
 			return fmt.Errorf("store: worker tags: %w", err)
 		}
-		if _, err := t.exec(`INSERT INTO workers (`+workerCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		if _, err := t.exec(`INSERT INTO workers (`+workerCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (provider_id) DO UPDATE SET boot_id = excluded.boot_id, session_epoch = excluded.session_epoch,
 			version = excluded.version, os = excluded.os, arch = excluded.arch, docker = excluded.docker,
 			tags_json = excluded.tags_json, slots = excluded.slots, accepting = excluded.accepting, cpu = excluded.cpu,
 			mem_free_mb = excluded.mem_free_mb, disk_free_mb = excluded.disk_free_mb, last_seen_at = excluded.last_seen_at,
-			docker_only = excluded.docker_only, reject_reason = excluded.reject_reason`,
+			docker_only = excluded.docker_only, reject_reason = excluded.reject_reason,
+			container_platform = excluded.container_platform`,
 			in.ProviderID, in.BootID, epoch, in.Version, in.Caps.OS, in.Caps.Arch, in.Caps.Docker, string(tags),
 			in.Caps.Slots, in.Load.Accepting, in.Load.CPU, in.Load.MemFreeMB, in.Load.DiskFreeMB, unix(in.Now),
-			in.Caps.DockerOnly, in.Load.Reason); err != nil {
+			in.Caps.DockerOnly, in.Load.Reason, in.Caps.ContainerPlatform); err != nil {
 			return err
 		}
 		lost, err := t.ids(`SELECT id FROM attempts WHERE provider_id = ? AND state IN `+liveStates+`
@@ -739,11 +740,11 @@ func (db *DB) RecordWorkerSync(ctx context.Context, in WorkerSync) error {
 	return db.update(ctx, func(t *txn) error {
 		return t.cas(`UPDATE workers SET version = ?, os = ?, arch = ?, docker = ?, tags_json = ?, slots = ?,
 			accepting = ?, cpu = ?, mem_free_mb = ?, disk_free_mb = ?, last_seen_at = ?,
-			docker_only = ?, reject_reason = ?
+			docker_only = ?, reject_reason = ?, container_platform = ?
 			WHERE provider_id = ? AND session_epoch = ?`,
 			in.Version, in.Caps.OS, in.Caps.Arch, in.Caps.Docker, string(tags), in.Caps.Slots, in.Load.Accepting,
 			in.Load.CPU, in.Load.MemFreeMB, in.Load.DiskFreeMB, unix(in.Now),
-			in.Caps.DockerOnly, in.Load.Reason, in.ProviderID, in.Epoch)
+			in.Caps.DockerOnly, in.Load.Reason, in.Caps.ContainerPlatform, in.ProviderID, in.Epoch)
 	})
 }
 

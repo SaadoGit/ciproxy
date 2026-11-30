@@ -127,19 +127,19 @@ func TestRank_PlatformChosenInsideQuota(t *testing.T) {
 		wantOK bool
 	}{
 		{"cheapest admitted weight wins over list order", both,
-			[]PlatformOffer{{linuxArm, 2, true}, {linuxAmd, 1, true}}, linuxAmd, true},
+			[]PlatformOffer{{Platform: linuxArm, Weight: 2, Admitted: true}, {Platform: linuxAmd, Weight: 1, Admitted: true}}, linuxAmd, true},
 		{"unmetered (0) beats any weight", both,
-			[]PlatformOffer{{linuxArm, 1, true}, {linuxAmd, 0, true}}, linuxAmd, true},
+			[]PlatformOffer{{Platform: linuxArm, Weight: 1, Admitted: true}, {Platform: linuxAmd, Weight: 0, Admitted: true}}, linuxAmd, true},
 		{"an unadmitted cheaper platform is skipped", both,
-			[]PlatformOffer{{linuxArm, 2, true}, {linuxAmd, 1, false}}, linuxArm, true},
+			[]PlatformOffer{{Platform: linuxArm, Weight: 2, Admitted: true}, {Platform: linuxAmd, Weight: 1, Admitted: false}}, linuxArm, true},
 		{"equal weights fall back to list order", both,
-			[]PlatformOffer{{linuxAmd, 1, true}, {linuxArm, 1, true}}, linuxArm, true},
+			[]PlatformOffer{{Platform: linuxAmd, Weight: 1, Admitted: true}, {Platform: linuxArm, Weight: 1, Admitted: true}}, linuxArm, true},
 		{"list order is the job's, not the provider's", []Platform{linuxAmd, linuxArm},
-			[]PlatformOffer{{linuxArm, 1, true}, {linuxAmd, 1, true}}, linuxAmd, true},
+			[]PlatformOffer{{Platform: linuxArm, Weight: 1, Admitted: true}, {Platform: linuxAmd, Weight: 1, Admitted: true}}, linuxAmd, true},
 		{"platform the job does not require is ignored", []Platform{linuxArm},
-			[]PlatformOffer{{linuxAmd, 0, true}, {linuxArm, 5, true}}, linuxArm, true},
+			[]PlatformOffer{{Platform: linuxAmd, Weight: 0, Admitted: true}, {Platform: linuxArm, Weight: 5, Admitted: true}}, linuxArm, true},
 		{"nothing admitted", both,
-			[]PlatformOffer{{linuxArm, 1, false}, {linuxAmd, 1, false}}, Platform{}, false},
+			[]PlatformOffer{{Platform: linuxArm, Weight: 1, Admitted: false}, {Platform: linuxAmd, Weight: 1, Admitted: false}}, Platform{}, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

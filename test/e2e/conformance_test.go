@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ciproxy/ciproxy/internal/config"
+	"github.com/ciproxy/ciproxy/internal/execjob"
 	"github.com/ciproxy/ciproxy/internal/fsstore"
 	"github.com/ciproxy/ciproxy/internal/manifest"
 	"github.com/ciproxy/ciproxy/internal/provider"
@@ -177,7 +178,7 @@ func (h *confHarness) request() provider.DispatchRequest {
 		t.Fatalf("SubmitRun(%s): created=%v err=%v", runID, created, err)
 	}
 	h.req = provider.DispatchRequest{AttemptID: "a-" + runID, RunID: runID, Project: "example-app", Job: job,
-		Platform: provider.Platform{OS: "linux", Arch: "arm64"}, Commit: h.commit, CreatedAt: now, Timeout: 30 * time.Minute}
+		Platform: hostPlatform(), Commit: h.commit, CreatedAt: now, Timeout: 30 * time.Minute}
 	return h.req
 }
 
@@ -228,7 +229,7 @@ type confAdapter struct {
 func (p *confAdapter) Dispatch(ctx context.Context, req provider.DispatchRequest) (provider.Handle, error) {
 	now := time.Now()
 	_, err := p.h.db.ClaimLeg(ctx, store.Claim{LegID: req.RunID + "-hold", AttemptID: req.AttemptID, ProviderID: "local",
-		Platform: "linux/arm64", Capacity: 100, LeaseExpiresAt: now.Add(wire.LeaseExpiry), Now: now})
+		Platform: req.Platform.OS + "/" + req.Platform.Arch, Capacity: 100, LeaseExpiresAt: now.Add(wire.LeaseExpiry), Now: now})
 	if err != nil {
 		return provider.Handle{}, err
 	}
@@ -249,4 +250,12 @@ func (p *confAdapter) FetchArtifacts(ctx context.Context, hd provider.Handle, di
 		return nil, fmt.Errorf("conformance: injected download failure")
 	}
 	return p.Adapter.FetchArtifacts(ctx, hd, dir)
+}
+
+// hostPlatform is the real worker's own platform: the router only ever
+// assigns a worker a platform it offers, and one that is not the host's must
+// run in a container (R6-9).
+func hostPlatform() provider.Platform {
+	osName, arch := execjob.HostPlatform()
+	return provider.Platform{OS: osName, Arch: arch}
 }

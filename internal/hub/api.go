@@ -568,6 +568,9 @@ func providerView(p *pview) wire.ProviderStatus {
 		LastOKAt: unixOf(hl.LastOKAt), LiveAttempts: p.live, Detail: p.status.Detail, Dynamic: p.dynamic}
 	if w := p.worker; w != nil {
 		out.Platforms = []string{w.Caps.OS + "/" + w.Caps.Arch}
+		if w.Caps.ContainerPlatform != "" {
+			out.Platforms = append(out.Platforms, w.Caps.ContainerPlatform)
+		}
 		out.Worker = &wire.WorkerState{BootID: w.BootID, SessionEpoch: w.SessionEpoch, Version: w.Version,
 			Caps: w.Caps, Load: w.Load, LastSeenAt: unixOf(w.LastSeenAt)}
 	} else if !isWorkerInfo(p.info) {

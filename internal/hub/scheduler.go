@@ -382,6 +382,7 @@ func (h *Hub) candidate(ctx context.Context, v *view, p *pview, ld store.LegDeta
 		Metered: p.q != nil, Source: sourceFor(p.info, ld.Run),
 	}
 	var offers []router.Platform
+	var containerOnly *router.Platform // the worker's Docker daemon platform (R6-9)
 	if isWorkerInfo(p.info) {
 		wakeable := h.hasPower(p.id)
 		c.IsWorker = true
@@ -390,6 +391,10 @@ func (h *Hub) candidate(ctx context.Context, v *view, p *pview, ld store.LegDeta
 			c.LastSeen = w.LastSeenAt
 			c.Docker, c.DockerOnly, c.Tags = w.Caps.Docker, w.Caps.DockerOnly, w.Caps.Tags
 			offers = []router.Platform{{OS: w.Caps.OS, Arch: w.Caps.Arch}}
+			if osName, arch, ok := strings.Cut(w.Caps.ContainerPlatform, "/"); ok {
+				containerOnly = &router.Platform{OS: osName, Arch: arch}
+				offers = append(offers, *containerOnly)
+			}
 		} else if wakeable && p.cfg != nil && p.cfg.Power != nil && len(p.cfg.Power.Platforms) > 0 {
 			c.Docker, c.DockerOnly, c.Tags = p.cfg.Power.Docker, p.cfg.Power.DockerOnly, p.cfg.Power.Tags
 			for _, raw := range p.cfg.Power.Platforms {
@@ -426,7 +431,8 @@ func (h *Hub) candidate(ctx context.Context, v *view, p *pview, ld store.LegDeta
 		}
 	}
 	for _, pl := range offers {
-		o := router.PlatformOffer{Platform: pl, Weight: p.weight(pl), Admitted: true}
+		o := router.PlatformOffer{Platform: pl, Weight: p.weight(pl), Admitted: true,
+			ContainerOnly: containerOnly != nil && pl == *containerOnly}
 		if q := p.q; q != nil && p.cfg.Quota.HardStop {
 			o.Admitted = quota.Admit(q.UsedMin, q.ReservedMin, h.estMin(ctx, v, p, ld, pl), p.period.LimitMin)
 		}

@@ -60,6 +60,10 @@ type PlatformOffer struct {
 	Platform
 	Weight   float64 // quota weight; 0 is unmetered
 	Admitted bool    // quota admission for this leg's estimate, computed by the hub
+	// ContainerOnly: the platform is the worker's Docker daemon, not its host
+	// (a Linux engine on a Windows host, R6-9). Only legs with a container:
+	// block may take it, and only while the worker has Docker.
+	ContainerOnly bool
 }
 
 // Candidate is one provider as the router sees it.
@@ -210,12 +214,13 @@ func eligible(leg Leg, c *Candidate, now time.Time) (Platform, float64, bool) {
 	if c.Mapped && !slices.Contains(c.Jobs, leg.Project+"/"+leg.Job) {
 		return Platform{}, 0, false
 	}
-	return choosePlatform(leg.Platforms, c.Platforms)
+	return choosePlatform(leg.Platforms, c.Platforms, leg.HasContainer && c.Docker)
 }
 
 // choosePlatform takes the admitted offers the job accepts, cheapest weight
-// first, then the job's list order.
-func choosePlatform(required []Platform, offers []PlatformOffer) (Platform, float64, bool) {
+// first, then the job's list order. A ContainerOnly offer counts only when
+// inContainer: the leg has a container and the provider has Docker.
+func choosePlatform(required []Platform, offers []PlatformOffer, inContainer bool) (Platform, float64, bool) {
 	if len(required) == 0 {
 		required = []Platform{{}}
 	}
@@ -223,7 +228,7 @@ func choosePlatform(required []Platform, offers []PlatformOffer) (Platform, floa
 	found := false
 	for _, req := range required {
 		for _, o := range offers {
-			if !o.Admitted || !matches(req, o.Platform) {
+			if !o.Admitted || (o.ContainerOnly && !inContainer) || !matches(req, o.Platform) {
 				continue
 			}
 			if !found || o.Weight < best.Weight {

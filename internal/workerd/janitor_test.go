@@ -49,14 +49,14 @@ func janitorWorker(t *testing.T, opt Options) (*worker, *fakeClock) {
 // say how often usage, dangling prune, and aggressive prune ran.
 func dockerStubs(t *testing.T, usage int64) (usages, prunes *atomic.Int32) {
 	t.Helper()
-	oldUsage, oldPrune, oldAvail := dockerDiskUsage, dockerPrune, dockerAvailable
+	oldUsage, oldPrune, oldAvail := dockerDiskUsage, dockerPrune, dockerProbe
 	usages, prunes = new(atomic.Int32), new(atomic.Int32)
 	dockerDiskUsage = func(context.Context) (int64, error) { usages.Add(1); return usage, nil }
 	dockerPrune = func(_ context.Context, _ bool) error {
 		prunes.Add(1)
 		return nil
 	}
-	t.Cleanup(func() { dockerDiskUsage, dockerPrune, dockerAvailable = oldUsage, oldPrune, oldAvail })
+	t.Cleanup(func() { dockerDiskUsage, dockerPrune, dockerProbe = oldUsage, oldPrune, oldAvail })
 	return usages, prunes
 }
 
@@ -138,9 +138,9 @@ func TestSample_LowDiskTriggersAsyncSweepAndRecovers(t *testing.T) {
 
 func TestSample_IndependentHysteresisLatches(t *testing.T) {
 	up := true
-	old := dockerAvailable
-	dockerAvailable = func() bool { return up }
-	t.Cleanup(func() { dockerAvailable = old })
+	old := dockerProbe
+	dockerProbe = func() (string, bool) { return "linux/amd64", up }
+	t.Cleanup(func() { dockerProbe = old })
 	g := &diskGauge{}
 	// floor 10240 MB, resume 12800 MB; disk sits at 11000 MB (inside band, never below floor)
 	g.mb.Store(11000)
@@ -299,9 +299,9 @@ func TestSweep_SerializedWithTheGate(t *testing.T) {
 
 func TestSample_DockerOnly(t *testing.T) {
 	up := false
-	old := dockerAvailable
-	dockerAvailable = func() bool { return up }
-	t.Cleanup(func() { dockerAvailable = old })
+	old := dockerProbe
+	dockerProbe = func() (string, bool) { return "linux/amd64", up }
+	t.Cleanup(func() { dockerProbe = old })
 	w, clk := janitorWorker(t, Options{DockerOnly: true, Load: (&diskGauge{}).load})
 
 	req := w.request()
@@ -373,9 +373,9 @@ func TestWorker_PostJobSweepHonorsWorktreeTTL(t *testing.T) {
 // Docker, and takes no cache mounts (which are the container's).
 func TestWorker_ContainerFallbackNativeRunsWithoutDocker(t *testing.T) {
 	needShell(t)
-	old := dockerAvailable
-	dockerAvailable = func() bool { return false }
-	t.Cleanup(func() { dockerAvailable = old })
+	old := dockerProbe
+	dockerProbe = func() (string, bool) { return "", false }
+	t.Cleanup(func() { dockerProbe = old })
 	h := newFakeHub(t)
 	h.give(testLease, scriptFor("echo ran-natively", "Write-Output ran-natively"))
 	h.set(func() {

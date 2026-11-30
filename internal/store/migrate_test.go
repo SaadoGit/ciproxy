@@ -305,3 +305,41 @@ func TestStore_Migrate_Version4To5_PreservesHealthAndPersistsDisabled(t *testing
 		t.Fatalf("new row p2 = %+v, want Disabled=true Healthy=true", h)
 	}
 }
+
+func TestStore_Migrate_Version5To6_PreservesWorkersAndPersistsContainerPlatform(t *testing.T) {
+	ctx := testCtx(t)
+	path := filepath.Join(t.TempDir(), "hub-v5.db")
+	raw, err := sql.Open("sqlite", path)
+	ok(t, err)
+	_, err = raw.ExecContext(ctx, v1Schema+"\n"+migrate1to2+"\n"+migrate2to3+"\n"+migrate3to4+"\n"+migrate4to5+"\nPRAGMA user_version = 5;")
+	ok(t, err)
+	_, err = raw.ExecContext(ctx, `INSERT INTO workers (provider_id, boot_id, session_epoch, version, os, arch, docker, tags_json, slots, accepting, cpu, mem_free_mb, disk_free_mb, last_seen_at, docker_only, reject_reason)
+		VALUES ('w1', 'boot-1', 1, 'v0.2', 'windows', 'amd64', 1, '[]', 2, 1, 0.25, 4096, 10240, ?, 0, '')`, unix0(t0))
+	ok(t, err)
+	ok(t, raw.Close())
+
+	db, err := Open(path)
+	ok(t, err)
+	defer func() { _ = db.Close() }()
+	fresh, _ := openTemp(t)
+	if got, w := tableInfo(t, ctx, db.read, "workers"), tableInfo(t, ctx, fresh.read, "workers"); !reflect.DeepEqual(got, w) {
+		t.Fatalf("migrated workers columns differ from a fresh database:\n got %v\nwant %v", got, w)
+	}
+	w, err := db.GetWorker(ctx, "w1")
+	ok(t, err)
+	if w.Caps.ContainerPlatform != "" || w.Caps.OS != "windows" || !w.Caps.Docker || w.Caps.Slots != 2 {
+		t.Fatalf("migrated worker = %+v", w)
+	}
+	caps := wire.WorkerCaps{OS: "windows", Arch: "amd64", Docker: true, ContainerPlatform: "linux/amd64", Slots: 2}
+	ok(t, db.RecordWorkerSync(ctx, WorkerSync{ProviderID: "w1", Epoch: 1, Version: "v0.2", Caps: caps,
+		Load: wire.WorkerLoad{Accepting: true}, Now: at(10)}))
+	if w, err = db.GetWorker(ctx, "w1"); err != nil || w.Caps.ContainerPlatform != "linux/amd64" {
+		t.Fatalf("synced worker = %+v, %v; want container_platform linux/amd64", w, err)
+	}
+	caps.ContainerPlatform = ""
+	_, err = db.WorkerHello(ctx, Hello{ProviderID: "w1", BootID: "boot-2", Caps: caps, Now: at(20)})
+	ok(t, err)
+	if w, err = db.GetWorker(ctx, "w1"); err != nil || w.Caps.ContainerPlatform != "" {
+		t.Fatalf("worker after a hello without a daemon platform = %+v, %v; want it cleared", w, err)
+	}
+}
