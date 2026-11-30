@@ -167,9 +167,11 @@ func (w *worker) execute(j *job, log io.Writer, outDir string) (execjob.Result, 
 	noDocker := !hasDocker && !w.opt.DockerOnly && !foreign
 	inContainer := a.Job.Container != nil && !(a.Job.Container.Fallback == manifest.ContainerFallbackNative && noDocker)
 	if inContainer {
-		mounts, err = ws.CacheMounts(func(c manifest.CacheDir) (string, error) {
+		mounts, err = ws.CacheMounts(j.runCtx, func(c manifest.CacheDir) (string, error) {
 			key, _, _, err := execjob.Plan(manifest.Job{Name: a.Job.Name, Cache: []manifest.CacheDir{c}}, osName, arch, ws.Dir())
 			return key, err
+		}, func(keys []string) {
+			fmt.Fprintf(log, "ciproxy worker: waiting for cache %s, in use by another job on this worker\n", strings.Join(keys, ", "))
 		})
 		if err != nil {
 			return execjob.Result{}, err

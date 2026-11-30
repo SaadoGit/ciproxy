@@ -73,6 +73,9 @@ type Store struct {
 	gitMu sync.Mutex // worktree add/prune rewrite the mirror's worktree registry
 
 	active map[string]int // "<project>/<safeKey>" -> held Workspaces using that cache key; guarded by mu
+	// freed is closed, and replaced, whenever a cache key stops being held:
+	// a Workspace waiting for a key re-checks then. Guarded by mu.
+	freed chan struct{}
 
 	clock atomic.Pointer[func() time.Time]
 }
@@ -86,7 +89,7 @@ func Open(workDir string) (*Store, error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
 	}
-	return &Store{root: root, busy: map[string]map[int]bool{}, active: map[string]int{}}, nil
+	return &Store{root: root, busy: map[string]map[int]bool{}, active: map[string]int{}, freed: make(chan struct{})}, nil
 }
 
 // SetClock replaces the clock that stamps last-used times (default time.Now).
@@ -201,10 +204,16 @@ func (s *Store) claim(project, job string) int {
 func (s *Store) free(project, job string, n int, cacheKeys []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	released := false
 	for _, ck := range cacheKeys {
 		if s.active[ck]--; s.active[ck] <= 0 {
 			delete(s.active, ck)
+			released = true
 		}
+	}
+	if released {
+		close(s.freed)
+		s.freed = make(chan struct{})
 	}
 	k := project + "/" + job
 	delete(s.busy[k], n)
@@ -365,8 +374,17 @@ func safeName(s string) string {
 // owns the template language); its result names work/cache/<project>/<key>/.
 // Host directories and the mount points inside the workspace are created here,
 // so docker never creates them as root. `~` paths are not mounted.
-func (w *Workspace) CacheMounts(keyFor func(manifest.CacheDir) (string, error)) ([]contain.Mount, error) {
-	var mounts []contain.Mount
+//
+// A cache key is one job's at a time: two jobs writing the same directory
+// (an SDK install, a package store without locks) corrupt it. When another
+// Workspace of this Store holds any of the job's keys, CacheMounts calls
+// onWait once with those keys and waits until all are free, then takes them
+// all together, so two jobs never hold one key each and wait for the other.
+// It returns ctx's error if ctx ends first.
+func (w *Workspace) CacheMounts(ctx context.Context, keyFor func(manifest.CacheDir) (string, error), onWait func(keys []string)) ([]contain.Mount, error) {
+	type plan struct{ key, host, target string }
+	var plans []plan
+	var keys []string
 	for _, c := range w.cache {
 		key, err := keyFor(c)
 		if err != nil {
@@ -392,29 +410,64 @@ func (w *Workspace) CacheMounts(keyFor func(manifest.CacheDir) (string, error)) 
 				continue
 			}
 			safeKey := safeName(key)
-			w.holdCache(w.project + "/" + safeKey)
-			host := filepath.Join(w.s.root, "cache", w.project, safeKey, safeName(p))
-			if err := os.MkdirAll(host, 0o755); err != nil {
-				return nil, err
+			held := w.project + "/" + safeKey
+			if !slices.Contains(keys, held) {
+				keys = append(keys, held)
 			}
-			w.s.stampCache(w.project+"/"+safeKey, w.s.now())
-			mounts = append(mounts, contain.Mount{Host: host, Target: target})
+			plans = append(plans, plan{held, filepath.Join(w.s.root, "cache", w.project, safeKey, safeName(p)), target})
 		}
+	}
+	// Held before the directories exist: Sweep checks and deletes under the same lock.
+	if err := w.holdCaches(ctx, keys, onWait); err != nil {
+		return nil, err
+	}
+	var mounts []contain.Mount
+	for _, pl := range plans {
+		if err := os.MkdirAll(pl.host, 0o755); err != nil {
+			return nil, err
+		}
+		w.s.stampCache(pl.key, w.s.now())
+		mounts = append(mounts, contain.Mount{Host: pl.host, Target: pl.target})
 	}
 	return mounts, nil
 }
 
-// holdCache marks a cache key as in use by this Workspace until Release, so
-// Sweep never deletes it under a running job. It registers before the
-// directory is created: Sweep checks and deletes under the same lock.
-func (w *Workspace) holdCache(key string) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if slices.Contains(w.cacheKeys, key) {
-		return
+// holdCaches waits until no other Workspace holds any of keys, then marks them
+// all as this Workspace's until Release, so Sweep never deletes them under a
+// running job and no other job mounts them meanwhile.
+func (w *Workspace) holdCaches(ctx context.Context, keys []string, onWait func([]string)) error {
+	waited := false
+	for {
+		w.mu.Lock()
+		w.s.mu.Lock()
+		var busy []string
+		for _, k := range keys {
+			if w.s.active[k] > 0 && !slices.Contains(w.cacheKeys, k) {
+				busy = append(busy, k)
+			}
+		}
+		if len(busy) == 0 {
+			for _, k := range keys {
+				if !slices.Contains(w.cacheKeys, k) {
+					w.cacheKeys = append(w.cacheKeys, k)
+					w.s.active[k]++
+				}
+			}
+			w.s.mu.Unlock()
+			w.mu.Unlock()
+			return nil
+		}
+		freed := w.s.freed
+		w.s.mu.Unlock()
+		w.mu.Unlock()
+		if !waited && onWait != nil {
+			onWait(busy)
+		}
+		waited = true
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-freed:
+		}
 	}
-	w.cacheKeys = append(w.cacheKeys, key)
-	w.s.mu.Lock()
-	w.s.active[key]++
-	w.s.mu.Unlock()
 }
