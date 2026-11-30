@@ -27,7 +27,10 @@
 // it, which is the worker user's home. In container mode CacheMounts binds
 // each relative path under /work and each POSIX-absolute path at the same
 // path, from work/cache; a `~` path has no home inside an image and is not
-// mounted (the job still runs, with that cache cold).
+// mounted (the job still runs, with that cache cold). With UseCacheVolumes
+// (R6-10, Windows workers, whose Docker engine is a VM) each such path is a
+// Docker named volume instead; work/cache keeps the key's directory and stamp
+// for bookkeeping only.
 //
 // Git runs hermetically (no system or global config, no hooks, no prompts):
 // these repositories are the worker's own.
@@ -73,11 +76,48 @@ type Store struct {
 	gitMu sync.Mutex // worktree add/prune rewrite the mirror's worktree registry
 
 	active map[string]int // "<project>/<safeKey>" -> held Workspaces using that cache key; guarded by mu
+	// removing holds the key hashes (volumeKeyHash) whose volumes Sweep is
+	// deleting: CacheMounts waits for them as for a held key. Guarded by mu.
+	removing map[string]bool
 	// freed is closed, and replaced, whenever a cache key stops being held:
 	// a Workspace waiting for a key re-checks then. Guarded by mu.
 	freed chan struct{}
 
 	clock atomic.Pointer[func() time.Time]
+
+	vols *CacheVolumes // nil: container caches are host directories
+}
+
+// CacheVolumes is how a Store sizes and removes the Docker volumes that hold
+// container caches (R6-10). The Store never runs docker itself; workerd
+// passes contain.CacheVolumeSizes and contain.RemoveCacheVolumes.
+type CacheVolumes struct {
+	// Sizes lists the volumes named with contain.CacheVolumePrefix and their bytes.
+	Sizes func(ctx context.Context) (map[string]int64, error)
+	// Remove deletes the named volumes.
+	Remove func(ctx context.Context, names []string) error
+}
+
+// UseCacheVolumes makes container cache paths Docker named volumes instead of
+// bind mounts of work/cache (nil restores bind mounts). Call it before the
+// first Acquire.
+func (s *Store) UseCacheVolumes(v *CacheVolumes) { s.vols = v }
+
+// volumeKeyHash names one cache key ("<project>/<safeKey>") among volumes.
+func volumeKeyHash(held string) string {
+	sum := sha256.Sum256([]byte(held))
+	return hex.EncodeToString(sum[:8])
+}
+
+// volumeKeyPrefix starts the name of every volume of one cache key.
+func volumeKeyPrefix(held string) string {
+	return contain.CacheVolumePrefix + volumeKeyHash(held) + "-"
+}
+
+// cacheVolumeName is the volume of one path (safeName) of one cache key.
+func cacheVolumeName(held, safePath string) string {
+	sum := sha256.Sum256([]byte(safePath))
+	return volumeKeyPrefix(held) + hex.EncodeToString(sum[:4])
 }
 
 // Open uses workDir (the `work/` directory of the config home), creating it.
@@ -89,7 +129,8 @@ func Open(workDir string) (*Store, error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
 	}
-	return &Store{root: root, busy: map[string]map[int]bool{}, active: map[string]int{}, freed: make(chan struct{})}, nil
+	return &Store{root: root, busy: map[string]map[int]bool{}, active: map[string]int{},
+		removing: map[string]bool{}, freed: make(chan struct{})}, nil
 }
 
 // SetClock replaces the clock that stamps last-used times (default time.Now).
@@ -201,6 +242,13 @@ func (s *Store) claim(project, job string) int {
 	return n
 }
 
+// wakeWaitersLocked tells every Workspace waiting for a cache key to look
+// again. The caller holds s.mu.
+func (s *Store) wakeWaitersLocked() {
+	close(s.freed)
+	s.freed = make(chan struct{})
+}
+
 func (s *Store) free(project, job string, n int, cacheKeys []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -212,8 +260,7 @@ func (s *Store) free(project, job string, n int, cacheKeys []string) {
 		}
 	}
 	if released {
-		close(s.freed)
-		s.freed = make(chan struct{})
+		s.wakeWaitersLocked()
 	}
 	k := project + "/" + job
 	delete(s.busy[k], n)
@@ -369,11 +416,14 @@ func safeName(s string) string {
 	return prefix + "-" + hex.EncodeToString(sum[:6])
 }
 
-// CacheMounts returns the bind mounts of the job's cache paths for container
-// mode (§5.3 step 6). keyFor renders an entry's key template (the caller
-// owns the template language); its result names work/cache/<project>/<key>/.
+// CacheMounts returns the mounts of the job's cache paths for container mode
+// (§5.3 step 6). keyFor renders an entry's key template (the caller owns the
+// template language); its result names work/cache/<project>/<key>/.
 // Host directories and the mount points inside the workspace are created here,
-// so docker never creates them as root. `~` paths are not mounted.
+// so docker never creates them as root. `~` paths are not mounted. With
+// UseCacheVolumes a mount's Host is the path's Docker volume name, the same
+// for the same key and path every time; the key's directory under work/cache
+// is still created and stamped, for the janitor.
 //
 // A cache key is one job's at a time: two jobs writing the same directory
 // (an SDK install, a package store without locks) corrupt it. When another
@@ -382,7 +432,7 @@ func safeName(s string) string {
 // all together, so two jobs never hold one key each and wait for the other.
 // It returns ctx's error if ctx ends first.
 func (w *Workspace) CacheMounts(ctx context.Context, keyFor func(manifest.CacheDir) (string, error), onWait func(keys []string)) ([]contain.Mount, error) {
-	type plan struct{ key, host, target string }
+	type plan struct{ key, keyDir, host, target string }
 	var plans []plan
 	var keys []string
 	for _, c := range w.cache {
@@ -414,7 +464,12 @@ func (w *Workspace) CacheMounts(ctx context.Context, keyFor func(manifest.CacheD
 			if !slices.Contains(keys, held) {
 				keys = append(keys, held)
 			}
-			plans = append(plans, plan{held, filepath.Join(w.s.root, "cache", w.project, safeKey, safeName(p)), target})
+			keyDir := filepath.Join(w.s.root, "cache", w.project, safeKey)
+			host := filepath.Join(keyDir, safeName(p))
+			if w.s.vols != nil {
+				host = cacheVolumeName(held, safeName(p))
+			}
+			plans = append(plans, plan{held, keyDir, host, target})
 		}
 	}
 	// Held before the directories exist: Sweep checks and deletes under the same lock.
@@ -423,7 +478,11 @@ func (w *Workspace) CacheMounts(ctx context.Context, keyFor func(manifest.CacheD
 	}
 	var mounts []contain.Mount
 	for _, pl := range plans {
-		if err := os.MkdirAll(pl.host, 0o755); err != nil {
+		dir := pl.host
+		if w.s.vols != nil {
+			dir = pl.keyDir // Docker creates the volume itself
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, err
 		}
 		w.s.stampCache(pl.key, w.s.now())
@@ -432,9 +491,10 @@ func (w *Workspace) CacheMounts(ctx context.Context, keyFor func(manifest.CacheD
 	return mounts, nil
 }
 
-// holdCaches waits until no other Workspace holds any of keys, then marks them
-// all as this Workspace's until Release, so Sweep never deletes them under a
-// running job and no other job mounts them meanwhile.
+// holdCaches waits until no other Workspace holds any of keys and Sweep is
+// removing none of their volumes, then marks them all as this Workspace's
+// until Release, so Sweep never deletes them under a running job and no other
+// job mounts them meanwhile.
 func (w *Workspace) holdCaches(ctx context.Context, keys []string, onWait func([]string)) error {
 	waited := false
 	for {
@@ -442,7 +502,8 @@ func (w *Workspace) holdCaches(ctx context.Context, keys []string, onWait func([
 		w.s.mu.Lock()
 		var busy []string
 		for _, k := range keys {
-			if w.s.active[k] > 0 && !slices.Contains(w.cacheKeys, k) {
+			mine := slices.Contains(w.cacheKeys, k)
+			if (w.s.active[k] > 0 && !mine) || (len(w.s.removing) > 0 && w.s.removing[volumeKeyHash(k)]) {
 				busy = append(busy, k)
 			}
 		}

@@ -154,7 +154,9 @@ Directories kept warm between runs, so a build starts from its previous output.
 - **On a worker (container):** each path is a bind mount from `work/cache/<project>/<key>/…` under the worker's work
   directory, so a changed key (a lockfile bump) starts cold. A `~` path has no home inside an image and is skipped: that
   cache stays cold. A key is one job's at a time: a second job on the same worker that needs it waits (its log says so)
-  until the first ends, so two jobs never write one cache directory together.
+  until the first ends, so two jobs never write one cache directory together. On a Windows worker (Docker Desktop's
+  Linux VM) each path is a Docker named volume of the same key instead, because bind mounts of NTFS folders are far
+  slower there; the worker's `max_work_gb` bounds those volumes (see [worker caches](providers/worker.md#caches)).
 - **On a hosted provider:** one provider cache step built from `ciproxy exec <job> --plan`:
   `key = ciproxy-<job>-<os>-<arch>-<hash of all entry keys>`, `restore-keys = ciproxy-<job>-<os>-<arch>-`, `paths` = the
   union of every entry's paths. A lockfile bump restores the previous cache instead of starting empty.

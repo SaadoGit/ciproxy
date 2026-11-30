@@ -47,6 +47,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -252,6 +253,11 @@ func newWorker(opt Options) (*worker, error) {
 		return nil, err
 	}
 	w.ws.SetClock(w.now)
+	if runtime.GOOS == "windows" {
+		// Docker's engine on Windows is a VM: bind mounts of NTFS folders are
+		// two orders of magnitude slower than named volumes for small files (R6-10).
+		w.ws.UseCacheVolumes(&workspace.CacheVolumes{Sizes: contain.CacheVolumeSizes, Remove: contain.RemoveCacheVolumes})
+	}
 	w.jr = &journal{path: filepath.Join(root, "leases.json")}
 	return w, nil
 }
