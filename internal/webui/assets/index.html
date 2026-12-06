@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ciproxy</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true">ci</span>ciproxy</a>
+    <div class="header-actions">
+      <span id="connection" class="connection" hidden role="status"></span>
+      <button id="theme" type="button" class="button"></button>
+      <button id="sign-out" type="button" class="button" hidden>Sign out</button>
+    </div>
+  </header>
+
+  <main id="sign-in" class="sign-in">
+    <noscript>The dashboard requires JavaScript.</noscript>
+    <form class="card login-card" id="login">
+      <h1>Sign in to ciproxy</h1>
+      <p class="muted" id="login-help">Use a client token configured on this hub.</p>
+      <label for="token">Client token</label>
+      <input type="password" id="token" autocomplete="off" spellcheck="false" required aria-describedby="login-help">
+      <button type="submit" class="button primary">Sign in</button>
+      <p id="login-error" class="error" role="alert" hidden></p>
+    </form>
+  </main>
+
+  <div id="dashboard" class="dashboard" hidden>
+    <aside class="sidebar">
+      <nav aria-label="Hub">
+        <a href="#overview" data-page="overview"><span class="nav-mark overview-mark" aria-hidden="true"></span>Overview</a>
+        <a href="#runs" data-page="runs"><span class="nav-mark runs-mark" aria-hidden="true"></span>Runs</a>
+        <a href="#providers" data-page="providers"><span class="nav-mark providers-mark" aria-hidden="true"></span>Providers</a>
+      </nav>
+    </aside>
+    <main id="main">
+      <p id="action-status" class="notice" role="status" hidden></p>
+      <div id="view"></div>
+    </main>
+  </div>
+
+  <dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-message" class="muted"></p>
+      <div class="actions">
+        <button class="button" value="dismiss" autofocus>Go back</button>
+        <button class="button danger" id="confirm-action" value="confirm"></button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

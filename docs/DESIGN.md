@@ -551,7 +551,7 @@ Key `(project, branch, target)`. Applied inside `MarkSourceReady`, never at subm
 
 ## 5. Transport
 
-### 5.1 Hub HTTP API (JSON; bearer token on every route except `GET /healthz`)
+### 5.1 Hub HTTP API (JSON; client and worker routes require their respective bearer tokens)
 
 | Route | Caller | Purpose |
 |---|---|---|
@@ -561,7 +561,8 @@ Key `(project, branch, target)`. Applied inside `MarkSourceReady`, never at subm
 | `GET /v1/runs/{id}/legs/{job}/log?attempt=K&offset=N&follow=1` | client | Public log bytes from `N` (§5.5) |
 | `GET /v1/runs/{id}/legs/{job}/artifacts[/{path}]` | client | List (`{attempt, artifacts:[{path, size}]}`) or download from `result_attempt_id` |
 | `POST /v1/runs/{id}/cancel` | client | Cancel |
-| `GET /v1/status`, `POST /v1/providers/{id}/probe`, `POST /v1/providers/{id}/usage` | client | Status, probe, ledger adjustment |
+| `GET /v1/status`, `POST /v1/providers/{id}/probe`, `POST /v1/providers/{id}/usage` | client | Status (latest 50 runs, queue, providers), probe, ledger adjustment |
+| `POST /v1/providers/{id}/disabled`, `POST /v1/providers/{id}/power` | client | Enable or disable routing to a provider, wake or sleep a power-managed worker |
 | `POST /v1/worker/sync` | worker | Session, heartbeat, lease states in; assignments and cancels out. Held at most 10s. |
 | `GET /v1/leases/{id}/bundle?have=SHA…` | worker | Incremental bundle for the lease's commit |
 | `POST /v1/leases/{id}/logs?offset=N[&complete=1]` | worker | Append at raw offset `N`; always answers the acknowledged raw offset. `complete=1` marks the final post: the hub flushes its redactor tail |
@@ -736,6 +737,14 @@ One trusted operator. Every client token is an administrator of the hub; there i
 | Containment | Artifact paths must resolve inside `CIPROXY_ARTIFACT_DIR`. Timeouts per op, then the process tree is killed through `contain`. A timeout during `dispatch` is ambiguous and goes through `reconcile` like any adapter. |
 | Trust statement | A plugin runs as the hub's OS user and is as trusted as the hub binary. |
 
+### 8.2 Management dashboard (R6-11)
+
+Open `/ui/` on the hub and sign in with a token from `hub.clients`. `GET /ui` redirects to `/ui/`. The HTML, CSS and JavaScript modules are public, embedded in the hub binary, and contain no API data. The browser calls the existing client API at the hub's origin. It keeps the token in tab session storage, sends it in the `Authorization` header, and clears it on sign-out or a rejected token. No cookies or server-side login session are used.
+
+The dashboard shows the queue, providers and the latest 50 runs from `GET /v1/status`. A known run ID opens its legs and attempts directly, even outside that list. Logs poll the existing leg log endpoint using an explicit attempt and byte offset. Artifact downloads use authenticated fetch. Cancel, enable, disable, probe, wake and sleep use the existing client routes. Client tokens have the same administrator privileges as in the CLI.
+
+UI responses set `Content-Security-Policy` with `default-src 'self'`, `base-uri 'none'`, `form-action 'none'` and `frame-ancestors 'none'`. Scripts and styles are external same-origin assets. Responses also set `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`. The dashboard renders all API text as data and never inserts it as HTML.
+
 ## 9. Explicit v0.1 non-goals (watchdog guardrails)
 
 | Area | Not in v0.1 |
@@ -749,7 +758,7 @@ One trusted operator. Every client token is an administrator of the hub; there i
 | Git | Submodules, LFS, shallow or partial transfer, SHA-256 repositories, go-git, hidden-ref transport |
 | Security | Sandboxing untrusted code, per-user RBAC, OIDC, sending hub-held secrets to hosted providers, full secret-scanner parity |
 | Providers | `external` runner, `PowerController`, `azure-vm`, `circleci`, `azure-devops`, `gitlab`, Check Runs, billing-API reconciliation, adoption of `unknown` attempts |
-| Product | Web dashboard, metrics endpoint, notifications, auto-update, service installers (docs show unit files only) |
+| Product | Metrics endpoint, notifications, auto-update, service installers (docs show unit files only). The management dashboard was approved in R6-11 (§8.2) |
 | Worker | Resuming a job across a worker restart, more than one platform or process per worker ID, remote shell access |
 
 ## 10. Residual risks and owner decisions
@@ -762,4 +771,5 @@ One trusted operator. Every client token is an administrator of the hub; there i
 | R4 | `setsid` escapes on Unix native jobs; Docker metadata shows env values | Declared boundary (§6.1); container mode and a dedicated account are the mitigations. |
 | R5 | A hub restart longer than 45s kills running worker jobs | Safe direction of I6. They retry under the normal rule. |
 | R6 | An owned `_ciproxy/<run-id>` ref can be left on the remote, at the recorded commit, in two narrow races (a janitor pass racing a source task; a push left running across a hub crash landing after the janitor settled the row as `moved`) | Never a deletion of anything not owned (I7 holds); the leftover is visible and removable by the operator. |
+| R7 | Code running at the hub origin can read the dashboard's tab-scoped bearer token | Treat the hub origin as part of the trusted control plane (§8.2). Keep unrelated applications off that origin and use HTTPS for remote browser access. |
 | O1 | Module path and organization, release signing | Defaults pinned above; the owner may change them before the first public release. |

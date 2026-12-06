@@ -18,6 +18,7 @@ import (
 	"github.com/ciproxy/ciproxy/internal/provider"
 	"github.com/ciproxy/ciproxy/internal/quota"
 	"github.com/ciproxy/ciproxy/internal/store"
+	"github.com/ciproxy/ciproxy/internal/webui"
 	"github.com/ciproxy/ciproxy/internal/wire"
 )
 
@@ -29,6 +30,8 @@ const logChunkMax = 1 << 20
 func (h *Hub) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
+	mux.HandleFunc("GET /ui", webui.ServeHTTP)
+	mux.HandleFunc("GET /ui/", webui.ServeHTTP)
 	c := h.client
 	mux.Handle("POST /v1/runs", c(h.handleSubmit))
 	mux.Handle("PUT /v1/runs/{id}/bundle", c(h.handleBundle))
