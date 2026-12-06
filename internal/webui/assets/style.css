@@ -112,7 +112,14 @@ button, input, select { font: inherit; }
 .connection:not(.error)::before { background: #10b981; }
 .connection.error::before { background: var(--red-text); }
 
-.dashboard { display: grid; grid-template-columns: var(--sidebar) minmax(0, 1fr); min-height: calc(100vh - var(--topbar)); }
+/* The sidebar is sticky and one viewport tall; the grid paints its column (and
+   the 1px edge) for the whole page so a long page never shows a gap below it. */
+.dashboard {
+  display: grid;
+  grid-template-columns: var(--sidebar) minmax(0, 1fr);
+  min-height: calc(100vh - var(--topbar));
+  background: linear-gradient(to right, var(--surface) calc(var(--sidebar) - 1px), var(--border) 0 var(--sidebar), transparent 0);
+}
 .sidebar {
   align-self: start;
   background: var(--surface);
@@ -307,7 +314,7 @@ dialog .actions { justify-content: flex-end; }
   html { scroll-padding-top: 16px; }
   .topbar { position: static; }
   .connection { display: none; }
-  .dashboard { grid-template-columns: minmax(0, 1fr); }
+  .dashboard { grid-template-columns: minmax(0, 1fr); background: none; }
   .sidebar { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--border); padding: 8px var(--gutter); }
   .sidebar nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .sidebar a { justify-content: center; gap: 6px; padding: 8px 4px; font-size: 14px; min-height: 44px; }

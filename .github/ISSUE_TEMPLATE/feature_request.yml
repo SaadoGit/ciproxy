@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest a change or a new capability.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ciproxy keeps a deliberately small scope. Please check the non-goals in [docs/DESIGN.md §9](https://github.com/SaadoGit/ciproxy/blob/main/docs/DESIGN.md#9-explicit-v01-non-goals-watchdog-guardrails) first; a request for one of them is still welcome if you explain why it pays for its complexity.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you propose
+      description: The behaviour you would like, including any new flag, config key or manifest key.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and workarounds
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to open a pull request for this once the approach is agreed.
