@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // WriteResult writes r as dir/ciproxy-result.json (wire.ResultFile), atomically

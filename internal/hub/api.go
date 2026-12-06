@@ -13,13 +13,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/config"
-	"github.com/ciproxy/ciproxy/internal/fsstore"
-	"github.com/ciproxy/ciproxy/internal/provider"
-	"github.com/ciproxy/ciproxy/internal/quota"
-	"github.com/ciproxy/ciproxy/internal/store"
-	"github.com/ciproxy/ciproxy/internal/webui"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/config"
+	"github.com/SaadoGit/ciproxy/internal/fsstore"
+	"github.com/SaadoGit/ciproxy/internal/provider"
+	"github.com/SaadoGit/ciproxy/internal/quota"
+	"github.com/SaadoGit/ciproxy/internal/store"
+	"github.com/SaadoGit/ciproxy/internal/webui"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // logChunkMax caps the bytes one log response carries.

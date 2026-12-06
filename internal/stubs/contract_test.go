@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/cli"
-	"github.com/ciproxy/ciproxy/internal/execjob"
-	"github.com/ciproxy/ciproxy/internal/stubs"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/cli"
+	"github.com/SaadoGit/ciproxy/internal/execjob"
+	"github.com/SaadoGit/ciproxy/internal/stubs"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 func TestRunName_RoundTrip(t *testing.T) {

@@ -5,7 +5,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // Worker sessions and fenced leases (DESIGN §5.2) and log cursors (§5.5).

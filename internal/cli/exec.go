@@ -11,10 +11,10 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/ciproxy/ciproxy/internal/contain"
-	"github.com/ciproxy/ciproxy/internal/execjob"
-	"github.com/ciproxy/ciproxy/internal/manifest"
-	"github.com/ciproxy/ciproxy/internal/stubs"
+	"github.com/SaadoGit/ciproxy/internal/contain"
+	"github.com/SaadoGit/ciproxy/internal/execjob"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/stubs"
 )
 
 // Exit codes of `ciproxy exec` beyond the job's own (DESIGN §1, §3.2): 86 is

@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // refusingProxy stands in for the network a hosted adapter would reach: every

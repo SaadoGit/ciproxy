@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ciproxy/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
 )
 
 // ErrExternalReserved is returned (wrapped) for `type: external`.

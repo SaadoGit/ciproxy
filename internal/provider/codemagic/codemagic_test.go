@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/config"
-	"github.com/ciproxy/ciproxy/internal/provider"
-	"github.com/ciproxy/ciproxy/internal/provider/codemagic"
-	"github.com/ciproxy/ciproxy/internal/provider/providertest"
+	"github.com/SaadoGit/ciproxy/internal/config"
+	"github.com/SaadoGit/ciproxy/internal/provider"
+	"github.com/SaadoGit/ciproxy/internal/provider/codemagic"
+	"github.com/SaadoGit/ciproxy/internal/provider/providertest"
 )
 
 func mustDispatch(t *testing.T, a *codemagic.Adapter, req provider.DispatchRequest) provider.Handle {

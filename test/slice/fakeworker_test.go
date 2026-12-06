@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/gitx"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/gitx"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // jobPlan is what a fake "job" does. Nothing is executed (that is M2): the

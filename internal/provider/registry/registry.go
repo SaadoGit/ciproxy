@@ -11,15 +11,15 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/config"
-	"github.com/ciproxy/ciproxy/internal/fsstore"
-	"github.com/ciproxy/ciproxy/internal/power"
-	"github.com/ciproxy/ciproxy/internal/provider"
-	"github.com/ciproxy/ciproxy/internal/provider/codemagic"
-	"github.com/ciproxy/ciproxy/internal/provider/githubactions"
-	"github.com/ciproxy/ciproxy/internal/provider/worker"
-	"github.com/ciproxy/ciproxy/internal/provider/xcodecloud"
-	"github.com/ciproxy/ciproxy/internal/store"
+	"github.com/SaadoGit/ciproxy/internal/config"
+	"github.com/SaadoGit/ciproxy/internal/fsstore"
+	"github.com/SaadoGit/ciproxy/internal/power"
+	"github.com/SaadoGit/ciproxy/internal/provider"
+	"github.com/SaadoGit/ciproxy/internal/provider/codemagic"
+	"github.com/SaadoGit/ciproxy/internal/provider/githubactions"
+	"github.com/SaadoGit/ciproxy/internal/provider/worker"
+	"github.com/SaadoGit/ciproxy/internal/provider/xcodecloud"
+	"github.com/SaadoGit/ciproxy/internal/store"
 )
 
 // Deps is what the adapters share with the hub.

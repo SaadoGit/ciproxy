@@ -24,7 +24,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/provider"
+	"github.com/SaadoGit/ciproxy/internal/provider"
 )
 
 // Harness connects the suite to one adapter and the fake vendor behind it. The

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/manifest"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // The store's public API (DESIGN §4.1). Rules that hold for every method:

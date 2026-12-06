@@ -1,6 +1,6 @@
 package wire
 
-import "github.com/ciproxy/ciproxy/internal/manifest"
+import "github.com/SaadoGit/ciproxy/internal/manifest"
 
 // Worker ↔ hub DTOs (§5.2).
 

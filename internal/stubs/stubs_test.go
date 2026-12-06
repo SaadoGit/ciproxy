@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ciproxy/ciproxy/internal/manifest"
-	"github.com/ciproxy/ciproxy/internal/stubs"
-	"github.com/ciproxy/ciproxy/internal/stubs/stubstest"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/stubs"
+	"github.com/SaadoGit/ciproxy/internal/stubs/stubstest"
 )
 
 var update = flag.Bool("update", false, "rewrite testdata golden files")

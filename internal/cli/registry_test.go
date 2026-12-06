@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/provider/mock"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/provider/mock"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // R6-3 run registry, through the real commands and a real hub.

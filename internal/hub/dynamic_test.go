@@ -19,15 +19,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/config"
-	"github.com/ciproxy/ciproxy/internal/fsstore"
-	"github.com/ciproxy/ciproxy/internal/manifest"
-	"github.com/ciproxy/ciproxy/internal/power"
-	"github.com/ciproxy/ciproxy/internal/provider/mock"
-	"github.com/ciproxy/ciproxy/internal/provider/worker"
-	"github.com/ciproxy/ciproxy/internal/router"
-	"github.com/ciproxy/ciproxy/internal/store"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/config"
+	"github.com/SaadoGit/ciproxy/internal/fsstore"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/power"
+	"github.com/SaadoGit/ciproxy/internal/provider/mock"
+	"github.com/SaadoGit/ciproxy/internal/provider/worker"
+	"github.com/SaadoGit/ciproxy/internal/router"
+	"github.com/SaadoGit/ciproxy/internal/store"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // startWithWorkerServer boots a harness wired with a real worker.Server and an

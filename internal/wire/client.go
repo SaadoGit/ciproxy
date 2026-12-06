@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"unicode"
 
-	"github.com/ciproxy/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
 )
 
 // Client ↔ hub DTOs (§5.1). Times are unix seconds on the hub's clock; 0

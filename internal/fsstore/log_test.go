@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ciproxy/ciproxy/internal/scrub"
+	"github.com/SaadoGit/ciproxy/internal/scrub"
 )
 
 const att = "attempt-a"

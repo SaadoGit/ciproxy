@@ -9,7 +9,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 func TestStore_Migrate_AppliesSchemaOnceAndSetsUserVersion(t *testing.T) {

@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/contain"
-	"github.com/ciproxy/ciproxy/internal/gitx"
-	"github.com/ciproxy/ciproxy/internal/manifest"
-	"github.com/ciproxy/ciproxy/internal/scrub"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/contain"
+	"github.com/SaadoGit/ciproxy/internal/gitx"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/scrub"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // Run executes the job and always leaves ciproxy-result.json in Spec.OutDir

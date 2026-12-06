@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/manifest"
-	"github.com/ciproxy/ciproxy/internal/provider"
-	"github.com/ciproxy/ciproxy/internal/provider/mock"
-	"github.com/ciproxy/ciproxy/internal/provider/providertest"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/provider"
+	"github.com/SaadoGit/ciproxy/internal/provider/mock"
+	"github.com/SaadoGit/ciproxy/internal/provider/providertest"
 )
 
 var t0 = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)

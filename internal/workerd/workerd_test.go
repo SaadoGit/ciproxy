@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/contain"
-	"github.com/ciproxy/ciproxy/internal/sysload"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/contain"
+	"github.com/SaadoGit/ciproxy/internal/sysload"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // lists reports whether a sync of the hub listed the lease in the state.

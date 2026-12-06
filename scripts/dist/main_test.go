@@ -7,7 +7,7 @@ import (
 	"io"
 	"testing"
 
-	"github.com/ciproxy/ciproxy/internal/stubs"
+	"github.com/SaadoGit/ciproxy/internal/stubs"
 )
 
 func TestArchive_OneExecutableAtTheRootAndNothingPersonal(t *testing.T) {

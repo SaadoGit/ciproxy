@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/config"
-	"github.com/ciproxy/ciproxy/internal/contain"
+	"github.com/SaadoGit/ciproxy/internal/config"
+	"github.com/SaadoGit/ciproxy/internal/contain"
 )
 
 // State is the cloud-side power state of a managed worker machine.

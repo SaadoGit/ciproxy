@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/contain"
+	"github.com/SaadoGit/ciproxy/internal/contain"
 )
 
 // Remote refs (DESIGN §5.4): the hub's view of the SCM remote, kept in its

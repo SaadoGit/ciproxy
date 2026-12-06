@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ciproxy/ciproxy/internal/config"
+	"github.com/SaadoGit/ciproxy/internal/config"
 )
 
 // ociEphemeralController manages ephemeral OCI Compute VMs via the `oci` CLI

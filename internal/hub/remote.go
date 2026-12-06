@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/gitx"
-	"github.com/ciproxy/ciproxy/internal/provider"
-	"github.com/ciproxy/ciproxy/internal/router"
-	"github.com/ciproxy/ciproxy/internal/secretscan"
-	"github.com/ciproxy/ciproxy/internal/store"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/gitx"
+	"github.com/SaadoGit/ciproxy/internal/provider"
+	"github.com/SaadoGit/ciproxy/internal/router"
+	"github.com/SaadoGit/ciproxy/internal/secretscan"
+	"github.com/SaadoGit/ciproxy/internal/store"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // Remote refs for hosted providers (§5.4). The scheduler decides each hosted

@@ -11,12 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/fsstore"
-	"github.com/ciproxy/ciproxy/internal/provider"
-	"github.com/ciproxy/ciproxy/internal/quota"
-	"github.com/ciproxy/ciproxy/internal/scrub"
-	"github.com/ciproxy/ciproxy/internal/store"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/fsstore"
+	"github.com/SaadoGit/ciproxy/internal/provider"
+	"github.com/SaadoGit/ciproxy/internal/quota"
+	"github.com/SaadoGit/ciproxy/internal/scrub"
+	"github.com/SaadoGit/ciproxy/internal/store"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // Timing of the attempt runner (§3.1, §3.3, §5.2 Timeout).

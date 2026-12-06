@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/fsstore"
-	"github.com/ciproxy/ciproxy/internal/provider"
+	"github.com/SaadoGit/ciproxy/internal/fsstore"
+	"github.com/SaadoGit/ciproxy/internal/provider"
 )
 
 // handleData is all the adapter persists in Handle.Data.

@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // statusPoll is how often `status --watch` without a run ID asks again.

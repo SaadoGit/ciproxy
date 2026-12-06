@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // Quota ledger inside ClaimLeg and FinalizeAttempt (DESIGN §4.4).

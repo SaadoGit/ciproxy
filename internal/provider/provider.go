@@ -8,7 +8,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
 )
 
 // Trust is a provider's trust zone; it comes from hub config only (§2.2, §6.1).

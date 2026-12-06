@@ -44,7 +44,7 @@ jobs:
           esac
           mkdir -p "$CIPROXY_BIN"
           cd "$CIPROXY_BIN"
-          curl -fsSL --retry 3 -o ciproxy.tar.gz "https://github.com/ciproxy/ciproxy/releases/download/v0.1.0/ciproxy_0.1.0_${platform}.tar.gz"
+          curl -fsSL --retry 3 -o ciproxy.tar.gz "https://github.com/SaadoGit/ciproxy/releases/download/v0.1.0/ciproxy_0.1.0_${platform}.tar.gz"
           if command -v sha256sum >/dev/null; then check="sha256sum -c -"; else check="shasum -a 256 -c -"; fi
           echo "$want  ciproxy.tar.gz" | $check
           tar -xzf ciproxy.tar.gz

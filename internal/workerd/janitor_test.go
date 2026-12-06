@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/manifest"
-	"github.com/ciproxy/ciproxy/internal/sysload"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/sysload"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // fakeClock is a clock the test moves by hand.

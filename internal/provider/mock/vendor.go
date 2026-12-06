@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/provider"
+	"github.com/SaadoGit/ciproxy/internal/provider"
 )
 
 // Clock is a manually advanced clock for a Vendor: pass Clock.Now to
