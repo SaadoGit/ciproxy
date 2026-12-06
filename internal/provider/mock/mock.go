@@ -18,7 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/ciproxy/ciproxy/internal/provider"
+	"github.com/SaadoGit/ciproxy/internal/provider"
 )
 
 // Config configures a Provider.

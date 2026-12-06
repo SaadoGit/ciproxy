@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/ciproxy/ciproxy/internal/stubs"
+	"github.com/SaadoGit/ciproxy/internal/stubs"
 )
 
 const stubManifest = `version: 1

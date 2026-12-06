@@ -17,12 +17,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/contain"
-	"github.com/ciproxy/ciproxy/internal/execjob"
-	"github.com/ciproxy/ciproxy/internal/gitx"
-	"github.com/ciproxy/ciproxy/internal/manifest"
-	"github.com/ciproxy/ciproxy/internal/wire"
-	"github.com/ciproxy/ciproxy/internal/workspace"
+	"github.com/SaadoGit/ciproxy/internal/contain"
+	"github.com/SaadoGit/ciproxy/internal/execjob"
+	"github.com/SaadoGit/ciproxy/internal/gitx"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/workspace"
 )
 
 const (

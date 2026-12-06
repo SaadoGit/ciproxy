@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/ciproxy/ciproxy/internal/store"
+	"github.com/SaadoGit/ciproxy/internal/store"
 )
 
 func TestHandleSnapshotAuthAndReadableDB(t *testing.T) {

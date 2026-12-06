@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // twoJobs is a manifest of two independent jobs and a group of both. The

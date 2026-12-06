@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/ciproxy/ciproxy/internal/config"
-	"github.com/ciproxy/ciproxy/internal/store"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/config"
+	"github.com/SaadoGit/ciproxy/internal/store"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // §7.2: commit statuses are reported "when --report or commit_status is set".

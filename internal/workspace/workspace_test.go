@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/gitx"
-	"github.com/ciproxy/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/gitx"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
 )
 
 var testNow = time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)

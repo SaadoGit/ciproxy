@@ -25,10 +25,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/config"
-	"github.com/ciproxy/ciproxy/internal/fsstore"
-	"github.com/ciproxy/ciproxy/internal/store"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/config"
+	"github.com/SaadoGit/ciproxy/internal/fsstore"
+	"github.com/SaadoGit/ciproxy/internal/store"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // Options configure a Server. DB, Files, Tokens and Secret are required.

@@ -1,7 +1,7 @@
 package stubs
 
 import (
-	"github.com/ciproxy/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
 )
 
 type githubInput struct{ Name, Desc string }

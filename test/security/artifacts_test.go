@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // escapes are request-path suffixes that try to leave an attempt's artifact

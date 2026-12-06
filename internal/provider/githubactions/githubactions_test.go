@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/config"
-	"github.com/ciproxy/ciproxy/internal/manifest"
-	"github.com/ciproxy/ciproxy/internal/provider"
-	"github.com/ciproxy/ciproxy/internal/provider/githubactions"
-	"github.com/ciproxy/ciproxy/internal/provider/providertest"
+	"github.com/SaadoGit/ciproxy/internal/config"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/provider"
+	"github.com/SaadoGit/ciproxy/internal/provider/githubactions"
+	"github.com/SaadoGit/ciproxy/internal/provider/providertest"
 )
 
 const testSHA = "0123456789abcdef0123456789abcdef01234567"

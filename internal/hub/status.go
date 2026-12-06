@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/ghstatus"
-	"github.com/ciproxy/ciproxy/internal/store"
+	"github.com/SaadoGit/ciproxy/internal/ghstatus"
+	"github.com/SaadoGit/ciproxy/internal/store"
 )
 
 // The commit-status outbox (§7.2). A leg of a reporting run whose wanted status

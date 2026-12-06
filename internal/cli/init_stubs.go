@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/manifest"
-	"github.com/ciproxy/ciproxy/internal/stubs"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/stubs"
 )
 
 // stubFiles are the hosted stubs `init --stub` can write: the stub's name, the

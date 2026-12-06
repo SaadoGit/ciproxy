@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // verdict is what a hub answer means for the call that got it.

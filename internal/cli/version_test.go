@@ -35,7 +35,7 @@ func TestVersion_LdflagsStampsTheBinary(t *testing.T) {
 		bin += ".exe"
 	}
 	build := exec.Command(goBin, "build", "-trimpath", "-buildvcs=false",
-		"-ldflags", "-X github.com/ciproxy/ciproxy/internal/cli.Version=v9.8.7-test", "-o", bin, "./cmd/ciproxy")
+		"-ldflags", "-X github.com/SaadoGit/ciproxy/internal/cli.Version=v9.8.7-test", "-o", bin, "./cmd/ciproxy")
 	build.Dir = filepath.Join("..", "..")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {

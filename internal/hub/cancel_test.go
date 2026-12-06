@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/provider/mock"
-	"github.com/ciproxy/ciproxy/internal/quota"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/provider/mock"
+	"github.com/SaadoGit/ciproxy/internal/quota"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // Supersede is applied when a run becomes ready, never at submit, by run ID

@@ -16,7 +16,7 @@ workflows:
           command -v go >/dev/null || brew install go
           set -euo pipefail
           mkdir -p "$CIPROXY_BIN"
-          GOBIN="$CIPROXY_BIN" CGO_ENABLED=0 go install github.com/ciproxy/ciproxy/cmd/ciproxy@0123456789abcdef0123456789abcdef01234567
+          GOBIN="$CIPROXY_BIN" CGO_ENABLED=0 go install github.com/SaadoGit/ciproxy/cmd/ciproxy@0123456789abcdef0123456789abcdef01234567
           echo "PATH=$CIPROXY_BIN:$PATH" >> "$CM_ENV"
       - name: Run job
         script: ciproxy exec --expect-sha "$CIPROXY_SHA" --attempt "$CIPROXY_ATTEMPT" "$CIPROXY_JOB"
@@ -34,7 +34,7 @@ workflows:
           command -v go >/dev/null || brew install go
           set -euo pipefail
           mkdir -p "$CIPROXY_BIN"
-          GOBIN="$CIPROXY_BIN" CGO_ENABLED=0 go install github.com/ciproxy/ciproxy/cmd/ciproxy@0123456789abcdef0123456789abcdef01234567
+          GOBIN="$CIPROXY_BIN" CGO_ENABLED=0 go install github.com/SaadoGit/ciproxy/cmd/ciproxy@0123456789abcdef0123456789abcdef01234567
           echo "PATH=$CIPROXY_BIN:$PATH" >> "$CM_ENV"
       - name: Run job
         script: ciproxy exec --expect-sha "$CIPROXY_SHA" --attempt "$CIPROXY_ATTEMPT" "$CIPROXY_JOB"

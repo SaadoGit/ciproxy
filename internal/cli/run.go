@@ -19,9 +19,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/gitx"
-	"github.com/ciproxy/ciproxy/internal/manifest"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/gitx"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 const manifestFile = ".ciproxy.yaml"

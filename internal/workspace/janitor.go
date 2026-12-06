@@ -29,7 +29,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/contain"
+	"github.com/SaadoGit/ciproxy/internal/contain"
 )
 
 // SweepOptions are the limits of one Sweep. A zero limit is disabled.

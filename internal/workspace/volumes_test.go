@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
 )
 
 // fakeVolumes is a Docker daemon's cache volumes: name -> bytes.

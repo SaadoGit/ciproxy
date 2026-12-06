@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // I8 after hosted runs: a vendor that echoes the credential it was sent into

@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/fsstore"
-	"github.com/ciproxy/ciproxy/internal/provider"
-	"github.com/ciproxy/ciproxy/internal/quota"
-	"github.com/ciproxy/ciproxy/internal/stubs"
+	"github.com/SaadoGit/ciproxy/internal/fsstore"
+	"github.com/SaadoGit/ciproxy/internal/provider"
+	"github.com/SaadoGit/ciproxy/internal/quota"
+	"github.com/SaadoGit/ciproxy/internal/stubs"
 )
 
 // runJSON is the part of a workflow run the adapter reads.

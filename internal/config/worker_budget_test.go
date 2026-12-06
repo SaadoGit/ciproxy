@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/config"
+	"github.com/SaadoGit/ciproxy/internal/config"
 )
 
 func TestWorkerStorageCapsAndDockerOnly(t *testing.T) {

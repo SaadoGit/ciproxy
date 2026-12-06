@@ -21,14 +21,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/config"
-	"github.com/ciproxy/ciproxy/internal/execjob"
-	"github.com/ciproxy/ciproxy/internal/fsstore"
-	"github.com/ciproxy/ciproxy/internal/hub"
-	"github.com/ciproxy/ciproxy/internal/provider/registry"
-	"github.com/ciproxy/ciproxy/internal/store"
-	"github.com/ciproxy/ciproxy/internal/wire"
-	"github.com/ciproxy/ciproxy/internal/workerd"
+	"github.com/SaadoGit/ciproxy/internal/config"
+	"github.com/SaadoGit/ciproxy/internal/execjob"
+	"github.com/SaadoGit/ciproxy/internal/fsstore"
+	"github.com/SaadoGit/ciproxy/internal/hub"
+	"github.com/SaadoGit/ciproxy/internal/provider/registry"
+	"github.com/SaadoGit/ciproxy/internal/store"
+	"github.com/SaadoGit/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/workerd"
 )
 
 const workerTestToken = "worker-token-e2e"

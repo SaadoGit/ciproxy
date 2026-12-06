@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/provider"
-	"github.com/ciproxy/ciproxy/internal/provider/mock"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/provider"
+	"github.com/SaadoGit/ciproxy/internal/provider/mock"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // A green run is cached: the same commit and job pass again from the cache

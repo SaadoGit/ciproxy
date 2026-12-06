@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/ciproxy/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
 )
 
 func planJob(caches ...manifest.CacheDir) manifest.Job {

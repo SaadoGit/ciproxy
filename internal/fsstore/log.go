@@ -6,7 +6,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/ciproxy/ciproxy/internal/scrub"
+	"github.com/SaadoGit/ciproxy/internal/scrub"
 )
 
 // ErrLogShort means the log file is shorter than the committed cursor says:

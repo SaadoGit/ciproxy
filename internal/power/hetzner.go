@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/config"
+	"github.com/SaadoGit/ciproxy/internal/config"
 )
 
 const (

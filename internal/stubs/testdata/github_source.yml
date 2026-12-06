@@ -37,7 +37,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$CIPROXY_BIN"
-          GOBIN="$CIPROXY_BIN" CGO_ENABLED=0 go install github.com/ciproxy/ciproxy/cmd/ciproxy@0123456789abcdef0123456789abcdef01234567
+          GOBIN="$CIPROXY_BIN" CGO_ENABLED=0 go install github.com/SaadoGit/ciproxy/cmd/ciproxy@0123456789abcdef0123456789abcdef01234567
           echo "$CIPROXY_BIN" >> "$GITHUB_PATH"
       - id: plan
         name: Cache plan

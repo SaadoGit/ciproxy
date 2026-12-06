@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
 )
 
 // codemagicInstances are the platforms a Codemagic stub covers and the

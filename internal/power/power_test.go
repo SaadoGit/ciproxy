@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/config"
+	"github.com/SaadoGit/ciproxy/internal/config"
 )
 
 func writeFakeScript(t *testing.T, dir, name, body string) string {

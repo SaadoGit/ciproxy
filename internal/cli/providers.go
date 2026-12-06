@@ -11,7 +11,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // Providers is `ciproxy providers [--probe ID] [--set-used ID=MIN] [--wake ID] [--sleep ID] [--disable ID] [--enable ID] [--remove ID] [--json]`:

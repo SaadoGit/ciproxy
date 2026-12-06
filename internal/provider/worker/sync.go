@@ -8,8 +8,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/store"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/store"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 const maxSyncBody = 1 << 20
