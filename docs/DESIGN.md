@@ -683,7 +683,7 @@ One trusted operator. Every client token is an administrator of the hub; there i
 - The hub-side adapter owns the session table, the held syncs and the lease routes. `Dispatch` returns at once with the attempt ID as handle; the assignment is whatever SQLite says is unacknowledged. `Poll` reads the lease row. `Reconcile` returns that same handle. `StreamLogs` is never called.
 - It resolves the job's secrets only while composing a sync reply.
 - Native: each `run` entry is one script file run by the job shell (`bash -euo pipefail`, `pwsh -NoProfile -File`). Docker: `docker run --rm --label … -v <ws>:/work -w /work -e NAME… <image> sh -ec <script>`.
-- `sysload`: Linux `/proc/loadavg` and `/proc/meminfo`; macOS `sysctl`; Windows `GetSystemTimes` and `GlobalMemoryStatusEx`. No gopsutil.
+- `sysload`: Linux `/proc/stat` CPU-time deltas (cgroup v2 `cpu.stat` inside a container) and `/proc/meminfo`; macOS `sysctl`; Windows `GetSystemTimes` and `GlobalMemoryStatusEx`. No gopsutil.
 
 ### 7.2 `github-actions` (`RefReachable`, `LogAfter`, `ResultFile`)
 

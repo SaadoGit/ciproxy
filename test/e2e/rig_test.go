@@ -288,7 +288,11 @@ func (r *rig) startWorkerAs(id, home, tokenFile string) *proc {
 	if err := os.WriteFile(filepath.Join(home, "secrets", "worker.token"), token, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := fmt.Sprintf("worker:\n  {id: %s, hub: %q, token: \"file:secrets/worker.token\", slots: 1}\n", id, r.hubURL)
+	// The suite tests scheduling, logs and recovery, not backpressure: max_cpu
+	// and min_free_mem_mb let a loaded host (a CI runner also running the
+	// security suite) still accept the lease. Linux measures CPU as the busy
+	// fraction since the last sample, which a busy runner keeps above 0.85.
+	cfg := fmt.Sprintf("worker:\n  {id: %s, hub: %q, token: \"file:secrets/worker.token\", slots: 1, max_cpu: 1.0, min_free_mem_mb: 1}\n", id, r.hubURL)
 	if err := os.WriteFile(filepath.Join(home, "config.yaml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
