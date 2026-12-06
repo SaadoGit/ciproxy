@@ -7,10 +7,7 @@
 [![CGO](https://img.shields.io/badge/CGO__ENABLED-0-brightgreen.svg)](Makefile)
 [![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20macos%20%7C%20windows-lightgrey.svg)](docs/architecture.md)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard/overview-dark.png">
-  <img alt="The ciproxy management dashboard: provider health, active runs, the scheduling queue and recent runs" src="docs/images/dashboard/overview-light.png">
-</picture>
+<p align="center"><img alt="ciproxy runs a test job on a local worker, then runs it again: nothing changed, so the second run is an instant cached pass" src="docs/images/demo.gif" width="900"></p>
 
 ---
 
@@ -186,6 +183,11 @@ With the hub from step 3 still running, open <http://127.0.0.1:7878/ui/> and sig
 ---
 
 ## Management Dashboard
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard/overview-dark.png">
+  <img alt="The ciproxy management dashboard: provider health, active runs, the scheduling queue and recent runs" src="docs/images/dashboard/overview-light.png">
+</picture>
 
 The hub serves a management dashboard at **`/ui/`**. It is built into the `ciproxy` binary: no Node, no separate web server, nothing to install. It shows everything `ciproxy status`, `ciproxy providers` and `ciproxy run --attach` show, and lets you act on it.
 
