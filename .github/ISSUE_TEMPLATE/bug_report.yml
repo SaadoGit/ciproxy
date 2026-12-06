@@ -1,0 +1,51 @@
+name: Bug report
+description: Something in ciproxy does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. **Remove hostnames, usernames, paths, IPs and tokens** from everything you paste; placeholders such as `mac-1` or `hub.example.internal` are fine. Security problems go to [a private report](https://github.com/SaadoGit/ciproxy/security/advisories/new), not here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: The smallest manifest, config excerpt and commands that show the problem.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output and logs
+      description: The `ciproxy:` lines, `ciproxy status` or `--json` output, and hub or worker log lines around the problem.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: ciproxy version
+      description: Output of `ciproxy version`.
+    validations:
+      required: true
+  - type: dropdown
+    id: role
+    attributes:
+      label: Where it happens
+      multiple: true
+      options: [hub, worker, CLI client, dashboard, hosted provider (GitHub Actions, Xcode Cloud, Codemagic), ciproxy exec]
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: OS and architecture of each machine involved, e.g. "hub linux/arm64, worker macOS 15 arm64".
+    validations:
+      required: true

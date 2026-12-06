@@ -300,9 +300,7 @@ make gate    # full check + tagged e2e and security suites
 make build   # build bin/ciproxy
 ```
 
-Before opening a pull request:
-- Read [`AGENTS.md`](AGENTS.md) and [`docs/DESIGN.md`](docs/DESIGN.md) for the project's architecture invariants and dependency policy (four direct dependencies, `CGO_ENABLED=0`).
-- Run `make check` and ensure `scripts/check-hygiene.sh` passes cleanly.
+Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening a pull request: it covers how changes are reviewed, the dependency and scope rules, and what to run. Report security problems privately as described in [`SECURITY.md`](SECURITY.md), never in a public issue.
 
 ---
 
