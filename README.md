@@ -164,7 +164,7 @@ Job stdout goes to stdout; `ciproxy:` status lines go to stderr. Check the fleet
 ciproxy status
 ```
 
-> **Tip — run sitting in `QUEUE`?** Workers automatically pause intake when a machine is under heavy load (default: 1-minute load average > `0.85` per CPU or < `2048 MB` free memory). Run `ciproxy providers` to see if a worker is `NOT accepting`, or tune `max_cpu` / `min_free_mem_mb` in [`docs/config.md`](docs/config.md#load-thresholds-a-worker-that-has-stopped-accepting).
+> **Tip — run sitting in `QUEUE`?** Workers automatically pause intake when a machine is under heavy load (default: CPU at or above `0.85` of the machine's capacity, or less than `2048 MB` free memory; Linux and Windows measure CPU busy time since the last sample, macOS the 1-minute load average per CPU). Run `ciproxy providers` to see if a worker is `NOT accepting`, or tune `max_cpu` / `min_free_mem_mb` in [`docs/config.md`](docs/config.md#load-thresholds-a-worker-that-has-stopped-accepting).
 
 ### 5. Watch caching kick in
 
