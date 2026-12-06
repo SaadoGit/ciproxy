@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/stubs"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/stubs"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // A fake GitHub for the hub-level tests: the Actions routes the real

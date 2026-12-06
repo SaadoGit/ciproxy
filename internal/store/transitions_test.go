@@ -65,8 +65,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/manifest"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // ---- SubmitRun ----------------------------------------------------------

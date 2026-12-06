@@ -16,10 +16,10 @@ import (
 
 	"github.com/bmatcuk/doublestar/v4"
 
-	"github.com/ciproxy/ciproxy/internal/gitx"
-	"github.com/ciproxy/ciproxy/internal/manifest"
-	"github.com/ciproxy/ciproxy/internal/store"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/gitx"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/store"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // Source intake (§5.3). Legs exist only after the hub pinned the commit and

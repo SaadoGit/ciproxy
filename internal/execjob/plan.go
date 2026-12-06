@@ -13,7 +13,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ciproxy/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
 )
 
 // templateRe matches {{os}}, {{arch}} and {{hash "path"}}.

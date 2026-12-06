@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
 )
 
 var jt0 = time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)

@@ -21,8 +21,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/config"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/config"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // The HTTP client of run, status, cancel and providers (DESIGN §5.1). Every

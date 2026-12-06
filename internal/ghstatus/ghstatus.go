@@ -11,7 +11,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/ciproxy/ciproxy/internal/provider"
+	"github.com/SaadoGit/ciproxy/internal/provider"
 )
 
 // DefaultBaseURL is the GitHub REST API origin.

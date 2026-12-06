@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // R6-3 run registry: every run carries a title, a description and the name

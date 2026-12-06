@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // Provider health and cooldowns (§4.3, §4.4), janitor deletes and reads.

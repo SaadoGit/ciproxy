@@ -10,10 +10,10 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/ciproxy/ciproxy/internal/config"
-	"github.com/ciproxy/ciproxy/internal/provider"
-	"github.com/ciproxy/ciproxy/internal/store"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/config"
+	"github.com/SaadoGit/ciproxy/internal/provider"
+	"github.com/SaadoGit/ciproxy/internal/store"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // detailTimeout is the err_msg of an attempt whose job hit its timeout, and

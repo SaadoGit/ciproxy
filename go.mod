@@ -1,4 +1,4 @@
-module github.com/ciproxy/ciproxy
+module github.com/SaadoGit/ciproxy
 
 go 1.26.0
 

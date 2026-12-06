@@ -3,7 +3,7 @@ package store
 import (
 	"testing"
 
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 func pending(t *testing.T, db *DB) map[string]CommitStatus {

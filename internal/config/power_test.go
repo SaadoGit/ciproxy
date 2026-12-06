@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/config"
+	"github.com/SaadoGit/ciproxy/internal/config"
 )
 
 func writeTempConfig(t *testing.T, body string) string {

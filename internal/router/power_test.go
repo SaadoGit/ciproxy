@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/router"
+	"github.com/SaadoGit/ciproxy/internal/router"
 )
 
 func TestRankWakeableWorkers(t *testing.T) {

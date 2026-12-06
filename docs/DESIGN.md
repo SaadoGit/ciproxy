@@ -1,7 +1,7 @@
 # ciproxy v0.1 — System Design (final)
 
 Status: final for implementation. Scope: v0.1, with a v0.2 outline. Requirements: `BRIEF.md`. Reasons for every change since v1: `reconciliation.md`.
-Pinned: module `github.com/ciproxy/ciproxy` (changeable until the first public release), license Apache-2.0, `go 1.26` (D6), `CGO_ENABLED=0`.
+Pinned: module `github.com/SaadoGit/ciproxy` (renamed from `github.com/ciproxy/ciproxy` before the repository went public; see reconciliation D7), license Apache-2.0, `go 1.26` (D6), `CGO_ENABLED=0`.
 `⚠ verify` marks the few vendor facts not yet confirmed. Each has a designed fallback, so none blocks coding.
 
 ## 0. Bets and invariants

@@ -18,11 +18,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/stubs"
+	"github.com/SaadoGit/ciproxy/internal/stubs"
 )
 
 // versionVar is the variable `ciproxy version` reads (internal/cli/version.go).
-const versionVar = "github.com/ciproxy/ciproxy/internal/cli.Version"
+const versionVar = "github.com/SaadoGit/ciproxy/internal/cli.Version"
 
 func main() {
 	version := flag.String("version", "", "release tag, vMAJOR.MINOR.PATCH[-pre]")

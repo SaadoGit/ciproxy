@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ciproxy/ciproxy/internal/config"
+	"github.com/SaadoGit/ciproxy/internal/config"
 )
 
 func TestRenderCloudInit_FullAndParseableConfig(t *testing.T) {

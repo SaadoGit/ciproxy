@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/manifest"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // The steps below run inside a caller's transaction. Each public transition

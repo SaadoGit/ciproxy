@@ -17,7 +17,7 @@ Spills a job to GitHub Actions by dispatching a generated `workflow_dispatch` st
 
    | Mode | Meaning |
    |---|---|
-   | `source@REV` | The stub builds `github.com/ciproxy/ciproxy/cmd/ciproxy` at `REV` (a full 40-hex commit or a tag name) with `go install`. Needs Go on the runner (GitHub's hosted images have it) and a published module at that path. |
+   | `source@REV` | The stub builds `github.com/SaadoGit/ciproxy/cmd/ciproxy` at `REV` (a full 40-hex commit or a tag name) with `go install`. Needs Go on the runner (GitHub's hosted images have it) and a published module at that path. |
    | `release` | The stub downloads a release archive and verifies its SHA-256. **Until a release is published its checksums are placeholders**, so such a stub fails at verification (and `init` warns you). Use `source@REV` until then. |
 2. Create a token (below) and expose it to the hub, for example `GITHUB_DISPATCH_TOKEN`.
 3. If a job declares `secrets`, add each as a **repository secret** with the same name. The stub binds a secret only to

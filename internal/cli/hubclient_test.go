@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 func TestHubClient_RetriesWhileStoppingAndKeepsTokenOutOfTheURL(t *testing.T) {

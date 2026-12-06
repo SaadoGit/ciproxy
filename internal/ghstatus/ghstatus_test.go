@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/ciproxy/ciproxy/internal/ghstatus"
+	"github.com/SaadoGit/ciproxy/internal/ghstatus"
 )
 
 const (

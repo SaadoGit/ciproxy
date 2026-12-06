@@ -16,10 +16,10 @@ import (
 // checksum of its own archive.
 const (
 	// ReleaseBaseURL is where release assets live: <base><tag>/<file>.
-	ReleaseBaseURL = "https://github.com/ciproxy/ciproxy/releases/download/"
+	ReleaseBaseURL = "https://github.com/SaadoGit/ciproxy/releases/download/"
 	// SumsFile is the checksum list attached to every release, in `shasum -a 256 -c` format.
 	SumsFile     = "SHA256SUMS"
-	sourceModule = "github.com/ciproxy/ciproxy/cmd/ciproxy"
+	sourceModule = "github.com/SaadoGit/ciproxy/cmd/ciproxy"
 )
 
 // releasePlatforms are the five targets of DESIGN §1: the archive suffix

@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ciproxy/ciproxy/internal/contain"
-	"github.com/ciproxy/ciproxy/internal/manifest"
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/contain"
+	"github.com/SaadoGit/ciproxy/internal/manifest"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // scriptFor picks the entry written in the default job shell of this OS

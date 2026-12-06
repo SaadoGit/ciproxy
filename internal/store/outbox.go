@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 // The commit-status outbox (§7.2, R6-2). legs.status_reported holds the last

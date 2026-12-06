@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/ciproxy/ciproxy/internal/config"
+	"github.com/SaadoGit/ciproxy/internal/config"
 )
 
 func TestHetznerController_StopMode(t *testing.T) {

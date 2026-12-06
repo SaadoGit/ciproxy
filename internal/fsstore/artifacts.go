@@ -9,7 +9,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 var (

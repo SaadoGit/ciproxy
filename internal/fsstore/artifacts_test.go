@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ciproxy/ciproxy/internal/wire"
+	"github.com/SaadoGit/ciproxy/internal/wire"
 )
 
 func put(t *testing.T, s *Store, attempt, rel, body string) {
