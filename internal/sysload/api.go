@@ -1,8 +1,8 @@
 // Package sysload samples the machine's load for the worker's backpressure
 // (DESIGN §5.2, §7.1). It is a leaf: it imports nothing from internal/ and
-// pulls in no gopsutil. Sources: Linux /proc/loadavg and /proc/meminfo,
-// macOS sysctl, Windows GetSystemTimes and GlobalMemoryStatusEx, via the
-// standard library and golang.org/x/sys.
+// pulls in no gopsutil. Sources: Linux cgroup v2 cpu.stat / /proc/stat and
+// /proc/meminfo, macOS sysctl, Windows GetSystemTimes and
+// GlobalMemoryStatusEx, via the standard library and golang.org/x/sys.
 //
 // The per-OS readers are sysload_linux.go, sysload_darwin.go and
 // sysload_windows.go (cpuFraction, memAvailable, diskFree); sysload_unix.go
