@@ -173,6 +173,10 @@ ciproxy: run 01m8421fanv8xej52vgn8y78ad passed (exit 0)
 
 Nothing ran — the hub matched the job's content hash and replayed the stored output. Use `--no-cache` to force a fresh run.
 
+### Open the management dashboard
+
+Open `/ui/` at the hub address and sign in with your **client token**. With the local quickstart, the `client.token` field in the generated config points to the token file. The dashboard shows recent runs, the queue, providers, live logs and artifacts. Use it to cancel active runs or to probe, enable, disable, wake or sleep providers.
+
 ---
 
 ## Everyday Commands
@@ -213,6 +217,7 @@ ciproxy init --stub github-actions    # generate minimal hosted CI stub workflow
 |---|---|
 | Manifest syntax: jobs, DAGs, `paths`, caches, containers, secrets | [`docs/manifest.md`](docs/manifest.md) |
 | Hub, client, worker, quota, and provider configuration | [`docs/config.md`](docs/config.md) |
+| Management dashboard and browser authentication | [Quickstart](#open-the-management-dashboard) · [Design](docs/DESIGN.md#82-management-dashboard-r6-11) |
 | Adding remote machines as workers | [`docs/providers/worker.md`](docs/providers/worker.md) |
 | Hosted spillover guides | [GitHub Actions](docs/providers/github-actions.md) · [Xcode Cloud](docs/providers/xcode-cloud.md) · [Codemagic](docs/providers/codemagic.md) |
 | Running hub & workers as background services | [`docs/service/`](docs/service/README.md) (systemd, launchd, Windows Task Scheduler) |

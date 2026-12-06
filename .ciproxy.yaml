@@ -9,7 +9,7 @@ supersede: {branches_ignore: [main, "release/*"]}
 jobs:
   fast:
     requires: {min_trust: hosted-ci}
-    paths: ["**/*.go", go.mod, go.sum, "testdata/**", Makefile]
+    paths: ["**/*.go", go.mod, go.sum, "testdata/**", "internal/webui/assets/**", Makefile]
     env: {CGO_ENABLED: "0"}
     run:
       - test -z "$(gofmt -l .)"
@@ -17,7 +17,7 @@ jobs:
       - go test ./... -count=1
   cross:
     requires: {min_trust: hosted-ci}
-    paths: ["**/*.go", go.mod, go.sum, "testdata/**", Makefile]
+    paths: ["**/*.go", go.mod, go.sum, "testdata/**", "internal/webui/assets/**", Makefile]
     run:
       - |
         for t in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; do
