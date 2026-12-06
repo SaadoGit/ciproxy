@@ -7,6 +7,11 @@
 [![CGO](https://img.shields.io/badge/CGO__ENABLED-0-brightgreen.svg)](Makefile)
 [![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20macos%20%7C%20windows-lightgrey.svg)](docs/architecture.md)
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard/overview-dark.png">
+  <img alt="The ciproxy management dashboard: provider health, active runs, the scheduling queue and recent runs" src="docs/images/dashboard/overview-light.png">
+</picture>
+
 ---
 
 ## What is ciproxy — and why does it exist?
@@ -58,6 +63,7 @@ Using all of them today is painful:
 - **Crash-safe, single-binary control plane:** Pure Go (`CGO_ENABLED=0`) with only four direct dependencies and embedded SQLite (WAL mode). No Redis, no Postgres, no message broker.
 - **Real process containment everywhere:** Process groups on Linux/macOS, suspended-start Windows Job Objects (`KILL_ON_JOB_CLOSE`), and label-tracked Docker containers — timeouts and cancels clean up the entire process tree.
 - **Built for humans and coding agents:** Live streaming logs, deterministic exit codes, machine-readable `--json`, `--detach` / `--attach`, artifact retrieval (`--out`), and GitHub commit status reporting (`--report`).
+- **Management dashboard built in:** The hub serves a web UI at `/ui/` (light and dark, phone-friendly) for runs, live logs, artifacts and providers. It ships inside the binary, needs no extra service, and uses the same client token as the CLI. See [Management Dashboard](#management-dashboard).
 - **Security-conscious by default:** Allowlisted job environment variables, multi-form secret scrubbing (raw, base64, URL-encoded), origin-pinned HTTP clients, `os.Root`-confined artifact extraction, and preflight checks before pushing ephemeral `_ciproxy/*` refs.
 
 ---
@@ -88,7 +94,7 @@ tar -xzf ciproxy_0.1.0_<os>_<arch>.tar.gz
 Requires **Go 1.26+**, **git 2.30+** on `PATH`, and `bash` (Unix) for job scripts:
 
 ```sh
-git clone <repository-url> && cd ciproxy
+git clone https://github.com/SaadoGit/ciproxy.git && cd ciproxy
 make build                   # builds bin/ciproxy (CGO_ENABLED=0)
 export PATH="$PWD/bin:$PATH"
 ciproxy version
@@ -173,9 +179,60 @@ ciproxy: run 01m8421fanv8xej52vgn8y78ad passed (exit 0)
 
 Nothing ran — the hub matched the job's content hash and replayed the stored output. Use `--no-cache` to force a fresh run.
 
-### Open the management dashboard
+### 6. Open the dashboard
 
-Open `/ui/` at the hub address and sign in with your **client token**. With the local quickstart, the `client.token` field in the generated config points to the token file. The dashboard shows recent runs, the queue, providers, live logs and artifacts. Use it to cancel active runs or to probe, enable, disable, wake or sleep providers.
+With the hub from step 3 still running, open <http://127.0.0.1:7878/ui/> and sign in with your client token. The [next section](#management-dashboard) covers it in full.
+
+---
+
+## Management Dashboard
+
+The hub serves a management dashboard at **`/ui/`**. It is built into the `ciproxy` binary: no Node, no separate web server, nothing to install. It shows everything `ciproxy status`, `ciproxy providers` and `ciproxy run --attach` show, and lets you act on it.
+
+### Sign in (local hub)
+
+1. Start the hub (`ciproxy hub`) as in the [Quickstart](#quickstart-green-run-in-5-minutes).
+2. Copy your client token. `ciproxy init --local` wrote it to `secrets/client.token` under your ciproxy home (`~/.ciproxy` unless you set `CIPROXY_HOME`); `client.token` in `config.yaml` points to it:
+
+   ```sh
+   cat ~/.ciproxy/secrets/client.token | pbcopy      # macOS
+   cat ~/.ciproxy/secrets/client.token | xclip -sel c # Linux
+   Get-Content $HOME\.ciproxy\secrets\client.token | Set-Clipboard  # Windows PowerShell
+   ```
+
+3. Open <http://127.0.0.1:7878/ui/> (or whatever `hub.listen` is set to), paste the token and select **Sign in**.
+
+<p align="center"><img alt="Dashboard sign-in screen" src="docs/images/dashboard/sign-in-light.png" width="520"></p>
+
+The token lives only in that browser tab (`sessionStorage`): closing the tab or selecting **Sign out** forgets it. No cookies are set. Any client token in the hub's `hub.clients` works, so you can give a teammate or another machine its own token and revoke it on its own.
+
+### Sign in (remote hub)
+
+The hub listens on `127.0.0.1` by default and speaks plain HTTP, so do not open its port to the internet. Reach a hub on another machine one of two ways:
+
+- **SSH tunnel** (simplest): `ssh -N -L 7878:127.0.0.1:7878 you@hub.example.internal`, then open <http://127.0.0.1:7878/ui/> locally.
+- **A private network** (VPN or a tailnet): set `hub.listen` to that interface's address and open `http://hub.example.internal:7878/ui/`.
+
+Then sign in with a client token from that hub's `secrets/` directory.
+
+### What you can do
+
+| Page | Shows | Actions |
+|---|---|---|
+| **Overview** | Healthy and enabled providers, active runs, queued jobs, recent runs, the scheduling queue | — |
+| **Runs** | The latest 50 runs; search by title, project, branch or run ID | Open any run by ID |
+| **Run** | Summary, jobs and their DAG order, every attempt with provider, state, timing and billed minutes, live job log, artifacts | Cancel an active run, switch log attempt, download artifacts |
+| **Providers** | Each worker and hosted provider: platforms, priority, live attempts, intake, CPU, memory, disk, Docker, power state, monthly quota | Probe, disable or enable, wake or sleep (power-managed workers) |
+
+Logs of a running job update live (polling, about once a second), the theme follows your system (with a toggle), and every page works at phone width.
+
+| Live run | Providers |
+|---|---|
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard/run-live-dark.png"><img alt="A running job with its live log" src="docs/images/dashboard/run-live-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard/providers-dark.png"><img alt="Provider cards with health, capacity and power controls" src="docs/images/dashboard/providers-light.png"></picture> |
+| **Runs** | **On a phone** |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard/runs-dark.png"><img alt="The runs list with search" src="docs/images/dashboard/runs-light.png"></picture> | <p align="center"><img alt="A run's details on a phone" src="docs/images/dashboard/phone-run-detail.png" width="300"></p> |
+
+**Security.** Every dashboard action goes through the same authenticated `/v1` API as the CLI, so a client token is a hub administrator either way ([Trust Model](#trust-model)). Pages are served with a strict Content-Security-Policy, no inline scripts, and job names, branch names and log lines are always rendered as text. Details: [DESIGN §8.2](docs/DESIGN.md#82-management-dashboard-r6-11) and reconciliation entry R6-11 in [`docs/reconciliation.md`](docs/reconciliation.md).
 
 ---
 
@@ -217,7 +274,7 @@ ciproxy init --stub github-actions    # generate minimal hosted CI stub workflow
 |---|---|
 | Manifest syntax: jobs, DAGs, `paths`, caches, containers, secrets | [`docs/manifest.md`](docs/manifest.md) |
 | Hub, client, worker, quota, and provider configuration | [`docs/config.md`](docs/config.md) |
-| Management dashboard and browser authentication | [Quickstart](#open-the-management-dashboard) · [Design](docs/DESIGN.md#82-management-dashboard-r6-11) |
+| Management dashboard and browser authentication | [Management Dashboard](#management-dashboard) · [Design](docs/DESIGN.md#82-management-dashboard-r6-11) |
 | Adding remote machines as workers | [`docs/providers/worker.md`](docs/providers/worker.md) |
 | Hosted spillover guides | [GitHub Actions](docs/providers/github-actions.md) · [Xcode Cloud](docs/providers/xcode-cloud.md) · [Codemagic](docs/providers/codemagic.md) |
 | Running hub & workers as background services | [`docs/service/`](docs/service/README.md) (systemd, launchd, Windows Task Scheduler) |
