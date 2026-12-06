@@ -1,7 +1,7 @@
 import { providerPath, request, runPath } from './api.js';
 import { createOutput } from './output.js';
 import {
-  attemptsTable, badge, button, card, date, element, empty, facts, heading,
+  attemptsTable, badge, button, card, date, element, empty, facts, heading, providerOnboarding,
   link, overview, providerCard, replaceContent, runLink, runsTable, showMessage,
 } from './views.js';
 
@@ -176,14 +176,19 @@ function confirmAction(title, message, label, action) {
   dialog.showModal();
 }
 
-async function post(path, body, signal, success, refresh) {
+async function mutate(path, body, signal, success, refresh, method = 'POST') {
   const status = $('action-status');
   showMessage(status, 'Sending request…');
   try {
-    await api(path, { method: 'POST', body, signal });
+    await api(path, { method, body, signal });
     if (!signal.aborted) showMessage(status, success);
   } catch (error) {
-    if (!signal.aborted) showMessage(status, error.message, true);
+    if (!signal.aborted) {
+      const message = method === 'DELETE' && error.status === 400 && error.message.startsWith('static provider')
+        ? 'Static providers are managed in config.yaml. Remove the entry there and restart the hub.'
+        : error.message;
+      showMessage(status, message, true);
+    }
   } finally {
     if (!signal.aborted) refresh();
   }
@@ -199,7 +204,9 @@ function statusPage(page, jumpToQueue, signal) {
     runs: ['Runs', 'Browse the latest 50 submissions or open a run by ID.'],
     providers: ['Providers', 'Worker and hosted CI health, capacity, and routing.'],
   };
-  const node = element('div', '', heading(...labels[page]), feedback);
+  const onboarding = page === 'providers' ? providerOnboarding(api, signal, () => refresh()) : null;
+  const add = onboarding ? button('Add provider', onboarding.open, 'primary') : null;
+  const node = element('div', '', heading(...labels[page], add), feedback);
   let status;
   let rendered;
   let actionPending = false;
@@ -244,11 +251,15 @@ function statusPage(page, jumpToQueue, signal) {
       if (actionPending || signal.aborted) return;
       actionPending = true;
       render();
-      await post(`${providerPath(p.id)}/${endpoint}`, body, signal, success, refresh);
+      const path = providerPath(p.id);
+      if (action === 'remove') await mutate(path, undefined, signal, `${p.id} removed.`, refresh, 'DELETE');
+      else await mutate(`${path}/${endpoint}`, body, signal, success, refresh);
       actionPending = false;
       if (!signal.aborted) render();
     };
-    if (action === 'disabled' && !p.disabled) {
+    if (action === 'remove') {
+      confirmAction(`Remove ${p.id}?`, 'The hub will revoke this worker’s token and remove it from routing.', 'Remove', send);
+    } else if (action === 'disabled' && !p.disabled) {
       confirmAction(`Disable ${p.id}?`, 'The hub will stop routing new jobs to this provider. Active jobs can finish.', toggle, send);
     } else if (action === 'sleep') {
       confirmAction(`Sleep ${p.id}?`, 'The hub will ask the power controller to stop this worker.', 'Sleep', send);
@@ -283,9 +294,11 @@ function statusPage(page, jumpToQueue, signal) {
     node.append(form);
   }
   node.append(body);
+  if (onboarding) node.append(onboarding.dialog);
 
   const refresh = polling(signal, '/v1/status', 5000, (data) => {
     status = data;
+    onboarding?.update(data.providers);
     showMessage(feedback, '');
     const relevant = page === 'providers' ? data.providers : page === 'runs' ? data.runs : data;
     const next = JSON.stringify(relevant);
@@ -319,7 +332,7 @@ function runDetail(id, signal) {
         if (signal.aborted) return;
         cancelPending = true;
         render();
-        await post(`${runPath(id)}/cancel`, undefined, signal, 'Cancellation requested.', refresh);
+        await mutate(`${runPath(id)}/cancel`, undefined, signal, 'Cancellation requested.', refresh);
         cancelPending = false;
         if (!signal.aborted) render();
       });

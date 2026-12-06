@@ -224,7 +224,7 @@ Then sign in with a client token from that hub's `secrets/` directory.
 | **Overview** | Healthy and enabled providers, active runs, queued jobs, recent runs, the scheduling queue | — |
 | **Runs** | The latest 50 runs; search by title, project, branch or run ID | Open any run by ID |
 | **Run** | Summary, jobs and their DAG order, every attempt with provider, state, timing and billed minutes, live job log, artifacts | Cancel an active run, switch log attempt, download artifacts |
-| **Providers** | Each worker and hosted provider: platforms, priority, live attempts, intake, CPU, memory, disk, Docker, power state, monthly quota | Probe, disable or enable, wake or sleep (power-managed workers) |
+| **Providers** | Each worker and hosted provider: platforms, priority, live attempts, intake, CPU, memory, disk, Docker, power state, monthly quota | Add a machine or cloud VM, generate hosted CI setup, remove a runtime provider, probe, disable or enable, wake or sleep |
 
 Logs of a running job update live (polling, about once a second), the theme follows your system (with a toggle), and every page works at phone width.
 
@@ -233,6 +233,21 @@ Logs of a running job update live (polling, about once a second), the theme foll
 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard/run-live-dark.png"><img alt="A running job with its live log" src="docs/images/dashboard/run-live-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard/providers-dark.png"><img alt="Provider cards with health, capacity and power controls" src="docs/images/dashboard/providers-light.png"></picture> |
 | **Runs** | **On a phone** |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard/runs-dark.png"><img alt="The runs list with search" src="docs/images/dashboard/runs-light.png"></picture> | <p align="center"><img alt="A run's details on a phone" src="docs/images/dashboard/phone-run-detail.png" width="300"></p> |
+
+### Add a machine
+
+1. Open **Providers → Add provider → Machine (worker)**. Enter an ID such as `mac-2`, choose its trust and priority, and select **Register provider**.
+2. Select the worker's OS and architecture, and enter a hub URL the worker can reach. A loopback address only works on the hub machine. Keep the dialog open so you can copy the one-time token when prompted.
+3. Copy the setup command and run it on the new machine as the worker account. When it prompts for the token, copy the token from the dialog and paste it into the terminal. The command downloads ciproxy, saves the worker configuration and starts the worker. The dialog shows **Connected** after its first check-in.
+4. To keep the worker running in the background, use the [service setup](docs/service/README.md). To revoke its token and remove it from routing, select **Remove** on its provider card once its jobs finish.
+
+The hub can supply its own binary for a matching OS and architecture. For other targets, stage a matching binary in the hub's config home at `binaries/ciproxy-<os>-<arch>`. Use `darwin` for macOS.
+
+| Add provider | Worker setup |
+|---|---|
+| <img alt="Add provider dialog with machine, cloud VM and hosted CI choices" src="docs/images/dashboard/onboarding-light.png"> | <img alt="Worker setup in dark mode with a placeholder for the one-time token" src="docs/images/dashboard/onboarding-dark.png"> |
+
+For hosted CI, the wizard generates a configuration snippet and the remaining setup steps. Add the entry to `config.yaml` and restart the hub.
 
 **Security.** Every dashboard action goes through the same authenticated `/v1` API as the CLI, so a client token is a hub administrator either way ([Trust Model](#trust-model)). Pages are served with a strict Content-Security-Policy, no inline scripts, and job names, branch names and log lines are always rendered as text. Details: [DESIGN §8.2](docs/DESIGN.md#82-management-dashboard-r6-11) and reconciliation entry R6-11 in [`docs/reconciliation.md`](docs/reconciliation.md).
 
