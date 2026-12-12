@@ -261,9 +261,12 @@ func (s *legScan) dest() []any {
 
 func (s *legScan) value() (Leg, error) {
 	l := s.l
-	if err := json.Unmarshal([]byte(s.jobJSON), &l.JobSpec); err != nil {
+	var stored storedJob
+	if err := json.Unmarshal([]byte(s.jobJSON), &stored); err != nil {
 		return Leg{}, fmt.Errorf("leg %s job_json: %w", l.ID, err)
 	}
+	l.JobSpec = stored.Job
+	l.JobSpec.ShardGroup = stored.Group
 	if err := json.Unmarshal([]byte(s.after), &l.After); err != nil {
 		return Leg{}, fmt.Errorf("leg %s after_json: %w", l.ID, err)
 	}

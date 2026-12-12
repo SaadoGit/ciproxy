@@ -453,3 +453,45 @@ func TestRank_Deterministic(t *testing.T) {
 		}
 	}
 }
+
+func TestShardsRespectWorkerEligibilityAndPins(t *testing.T) {
+	a, b, c := worker("a"), worker("b"), hosted("hosted", 1)
+	a.Priority, b.Priority, c.Priority = 20, 10, 50
+	leg := testLeg()
+	rank := func() string { return Rank(leg, []Candidate{a, b, c}, 0, now).ProviderID }
+	if rank() != c.ID {
+		t.Fatal("ordinary job lost its preferred provider")
+	}
+	leg.Siblings = map[string]int{}
+	if rank() != a.ID {
+		t.Fatal("first shard must use the highest priority worker")
+	}
+	leg.Siblings[a.ID] = 1
+	if rank() != b.ID {
+		t.Fatal("second shard should prefer a free sibling worker")
+	}
+	b.Metered = true
+	if rank() != a.ID {
+		t.Fatal("spread must not spill onto a metered worker")
+	}
+	b.Metered = false
+	leg.PinnedProvider = a.ID
+	if rank() != a.ID {
+		t.Fatal("pin ignored")
+	}
+	leg.PinnedProvider = ""
+	b.FreeNow = false
+	if rank() != a.ID {
+		t.Fatal("no fallback to an available slot")
+	}
+	b.FreeNow = true
+	b.Trust = hostedCI
+	leg.MinTrust = privateVM
+	if rank() != a.ID {
+		t.Fatal("trust ignored")
+	}
+	leg.ExcludedProvider = a.ID
+	if rank() != "" {
+		t.Fatal("exclusion ignored")
+	}
+}

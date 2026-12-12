@@ -53,6 +53,7 @@ Using all of them today is painful:
 
 ## Features
 
+- **[Distributed tests](docs/manifest.md#distributed-tests)** — Set `shards: 3` to run three parts of a test job across available workers. One run tracks their logs, artifacts and combined outcome.
 - **Write once, run anywhere:** One `.ciproxy.yaml` manifest drives local runs (`ciproxy exec`), self-hosted workers (`ciproxy worker`), containers, and hosted CI stubs (`ciproxy init --stub`).
 - **Own hardware first, smart spillover:** Priority tiers, stateless sticky routing (rendezvous hashing), and automatic spillover to GitHub Actions, Xcode Cloud, or Codemagic when workers are busy — guarded by per-provider monthly minute quotas and hard stops.
 - **Content-addressed caching:** Cache keys are computed by the hub from the effective job definition and scoped git tree (`paths` / `paths_ignore`). Docs-only edits or unchanged subtrees return an instant cached green without running a worker.

@@ -98,6 +98,7 @@ func (m *Manifest) validateGroup(p *problems, name string, members []string) {
 
 func (m *Manifest) validateJob(p *problems, name string, j Job) {
 	path := "jobs." + name
+	m.validateShards(p, name, j)
 	if len(j.Run) == 0 {
 		p.add(path+".run", "at least one entry is required")
 	}

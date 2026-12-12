@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -111,19 +110,11 @@ func loadJob(dir, name string) (*manifest.Manifest, manifest.Job, error) {
 	if err != nil {
 		return nil, manifest.Job{}, usagef("%s: %v", manifestFile, err)
 	}
-	if _, ok := m.Jobs[name]; !ok {
-		return nil, manifest.Job{}, usagef("exec runs one job: %q is not a job of %s", name, manifestFile)
-	}
-	jobs, err := m.Expand(name)
+	job, err := m.ExecJob(name)
 	if err != nil {
 		return nil, manifest.Job{}, usagef("%v", err)
 	}
-	for _, j := range jobs {
-		if j.Name == name {
-			return m, j, nil
-		}
-	}
-	return nil, manifest.Job{}, errors.New("job missing from its own expansion")
+	return m, job, nil
 }
 
 // absOut resolves --out: relative to the checkout.

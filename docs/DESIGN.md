@@ -139,6 +139,7 @@ groups:
 
 | Field | Semantics |
 |---|---|
+| `shards` | Optional integer 1–32. [R6-12](spread.md) expands counts above 1 into ordinary legs named `job--i-of-n` with one-based `CIPROXY_SHARD_INDEX` and `CIPROXY_SHARD_COUNT`. Expand logical dependencies to all parts. The hub stores their logical name in `job_json` only. |
 | `requires.os` / `arch` | Scalar or list. A list declares the platforms equivalent for this job: a green on one is a green for all. Among admitted platforms the cheapest quota weight wins, then list order. |
 | `requires.docker`, `tags` | Provider must have Docker (implied by `container`); tags must be a subset of the provider's. |
 | `requires.min_trust` | `hosted-ci` (default) < `private-vm` < `local`. Governs where source, including its whole reachable history, and secrets may go. |
@@ -514,6 +515,7 @@ if pick.RefNeed not yet satisfied                                    → request
 else ClaimLeg(pick)                                                  // capacity and quota re-checked in the transaction
 ```
 
+- [R6-12](spread.md) restricts sharded jobs to worker providers. Prefer unmetered workers, then available workers, then rank by fewest live parts of this logical job in this run, then by the normal order. Include successful claims in this pass.
 - Sticky until busy, unhealthy or past the quota threshold. The home returns as soon as it is free; spilling never moves it. Spilling onto an unmetered worker never waits.
 - `spill_after` runs from `runnable_at`, so a long prerequisite or a retry does not spend the allowance.
 - Legs are considered FIFO by `(run.id, leg.id)`. Live attempts include canceled ones still running at the vendor.

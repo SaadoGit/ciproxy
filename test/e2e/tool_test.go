@@ -44,6 +44,8 @@ func toolMain(args []string) int {
 			}
 			fmt.Printf("TS %d\n", time.Now().UnixNano())
 		}
+	case "shard":
+		return toolMain([]string{"write", "out/part.txt", os.Getenv("CIPROXY_SHARD_INDEX") + "/" + os.Getenv("CIPROXY_SHARD_COUNT")})
 	case "write": // write PATH CONTENT
 		if len(a) != 2 {
 			return toolUsage()

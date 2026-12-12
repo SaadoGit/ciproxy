@@ -67,7 +67,7 @@ func (m *Manifest) Expand(target string) ([]Job, error) {
 		slices.Sort(ready)
 		n := ready[0]
 		ready = ready[1:]
-		out = append(out, m.effective(n))
+		out = append(out, m.parts(n)...)
 		for _, d := range dependents[n] {
 			if waiting[d]--; waiting[d] == 0 {
 				ready = append(ready, d)

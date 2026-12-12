@@ -30,7 +30,9 @@ type Supersede struct {
 // merged: the effective form is what legs.job_json stores, what the cache key
 // hashes, and what DispatchRequest.Job and a worker assignment carry.
 type Job struct {
-	Name        string            `yaml:"-" json:"name"` // the key under `jobs`; set by the parser
+	Shards      ShardCount        `yaml:"shards,omitempty" json:"-"` // manifest only, resolved before dispatch
+	ShardGroup  string            `yaml:"-" json:"-"`                // hub scheduling metadata, omitted on the wire
+	Name        string            `yaml:"-" json:"name"`             // the key under `jobs`; set by the parser
 	Requires    Requires          `yaml:"requires,omitempty" json:"requires"`
 	Paths       []string          `yaml:"paths,omitempty" json:"paths,omitempty"`               // doublestar globs; omitted = whole tree
 	PathsIgnore []string          `yaml:"paths_ignore,omitempty" json:"paths_ignore,omitempty"` // doublestar globs

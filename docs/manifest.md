@@ -88,6 +88,7 @@ is a validation error.
 |---|---|---|---|
 | `run` | list of strings | none, required | At least one entry, none blank. Each entry is **one script**, run in order by the job's shell; the first non-zero exit stops the job. A multi-line entry is one script. |
 | `requires` | map | any platform | Where the job may run. See below. |
+| `shards` | integer | 1 | Split one job into 1–32 parts. See [Distributed tests](#distributed-tests). |
 | `after` | list of job names | none | Ordering and gating inside one run. Names must be existing jobs, listed once; a cycle is a validation error. **No workspace or file is shared between jobs.** |
 | `paths` | list of globs | whole tree | The job's complete inputs. They scope the result-cache key only. |
 | `paths_ignore` | list of globs | none | Files excluded from `paths` for the cache key. |
@@ -101,6 +102,35 @@ is a validation error.
 | `retry` | `infra` \| `never` | `defaults.retry`, else `infra` | See [`retry` and `dedupe`](#retry-and-dedupe). |
 | `dedupe` | boolean | `true` | Whether a green result is cached. Forced to `false` by `retry: never`, even if you write `true`. |
 | `shell` | `bash` \| `sh` \| `pwsh` \| `cmd` | `bash` on Unix, `pwsh` on Windows | How each `run` entry is executed. Chosen at execution time, so it is not part of the default merge. |
+
+### Distributed tests
+
+Update the submitting CLI and hub before adding `shards`. Existing workers can run the parts.
+
+```yaml
+version: 1
+project: example-app
+jobs:
+  test:
+    shards: 3
+    run: ['./test-part "$CIPROXY_SHARD_INDEX" "$CIPROXY_SHARD_COUNT"']
+  package:
+    after: [test]
+    run: [./package]
+```
+
+`ciproxy run package` pins one revision and schedules three worker jobs. Each receives its
+one-based index and the total count. Your script must select its share of the tests and check
+coverage. Ignoring the variables repeats the whole suite. When the count exceeds one, the
+variables are reserved in both `env` and `secrets`. Omitting the key or setting it to 1 preserves
+ordinary job behavior.
+
+Groups and `after` use the original job name. All three parts must pass before `package` runs.
+The hub prefers distinct eligible workers, then spare slots on the same worker. It queues any
+remaining parts. Provider pins still apply. Each part gets its own logs, result cache, workspace
+and artifact folder. Container cache keys get a suffix such as `--test--2-of-3`.
+Use `ciproxy exec test--2-of-3` to reproduce just that part locally. See [the contract](spread.md)
+for restart, retry and cancellation behavior.
 
 ### `requires`
 
