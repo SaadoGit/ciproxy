@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -195,9 +196,8 @@ func VerifyAndPin(ctx context.Context, bareDir, bundlePath, runID, commit string
 }
 
 // LeaseBundle writes the bundle a worker fetches for a pinned run: the run's
-// ref, excluding the subset of have the hub holds. If the worker already has
-// everything it falls back to a full bundle (git refuses an empty one). The
-// caller removes the returned file.
+// ref, excluding the subset of have the hub holds. An exact match carries
+// just the new ref and requires that commit. The caller removes the file.
 func LeaseBundle(ctx context.Context, bareDir, runID string, have []string) (string, error) {
 	if err := checkRunID(runID); err != nil {
 		return "", err
@@ -207,11 +207,34 @@ func LeaseBundle(ctx context.Context, bareDir, runID string, have []string) (str
 		return "", err
 	}
 	_ = f.Close()
-	if err := writeBundle(ctx, bareDir, runsPrefix+runID, have, f.Name()); err != nil {
+	if err := writeLeaseBundle(ctx, bareDir, runsPrefix+runID, have, f.Name()); err != nil {
 		_ = os.Remove(f.Name())
 		return "", err
 	}
 	return f.Name(), nil
+}
+
+func writeLeaseBundle(ctx context.Context, dir, ref string, have []string, out string) error {
+	if len(have) == 0 {
+		return writeBundle(ctx, dir, ref, nil, out)
+	}
+	commit, err := ResolveCommit(ctx, dir, ref)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(have, commit) {
+		return writeBundle(ctx, dir, ref, have, out)
+	}
+
+	// git bundle create refuses an empty revision range. A v2 bundle can
+	// advertise a ref to a prerequisite, with a Git-generated empty pack.
+	// A stale mirror fails bundle verify and retries without have as usual.
+	pack, err := in(dir).git(ctx, "pack-objects", "--stdout")
+	if err != nil {
+		return err
+	}
+	header := fmt.Sprintf("# v2 git bundle\n-%s existing commit\n%s %s\n\n", commit, commit, ref)
+	return os.WriteFile(out, append([]byte(header), pack...), 0o600)
 }
 
 // FetchBundle is the worker side: it fetches every ref of a hub bundle into the
