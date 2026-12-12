@@ -604,7 +604,7 @@ A request the hub cuts short because it is stopping answers `503 unavailable`, n
 5. Because legs do not exist before `MarkSourceReady`, no worker can hold a lease for a commit the hub cannot serve (I4).
 6. Worker, on assignment: `GET bundle?have=<its tips>`, fetch into `work/repos/<project>.git`, check out `work/ws/<project>/<job>/<n>` (a worktree; `n` = lowest free index), apply the `workspace` rule of §2.1. Cache paths inside the workspace are excluded from `clean`; absolute and `~` paths are host-native; in container mode each cache path is a bind mount from `work/cache/<project>/<key>/`, except a `~` path, which has no home inside an image and is skipped (that cache stays cold).
 
-The first transfer of a repository carries its reachable history. Submodules, LFS and shallow transfer are out of scope.
+The first transfer of a repository carries its reachable history. [An exact match](source-reuse.md) in a worker’s advertised tips requires that commit locally and transfers only the run ref and an empty pack. A missing prerequisite triggers the usual full retry. Submodules, LFS and shallow transfer are out of scope.
 
 ### 5.4 Remote refs for hosted providers
 
