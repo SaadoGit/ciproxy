@@ -101,6 +101,12 @@ func (h *Hub) pass(ctx context.Context, arms map[string]leaseArm) time.Time {
 	if err != nil {
 		return failed("provider view", err)
 	}
+	for _, d := range live {
+		// The live snapshot predates lease expiry at the start of this pass.
+		if expiry := d.Attempt.LeaseExpiresAt; expiry.IsZero() || now.Before(expiry) {
+			v.noteShard(d.Leg, d.Attempt.ProviderID)
+		}
+	}
 	h.reconcilePower(ctx, v, now, soon)
 	wanted := map[string]bool{}
 	qt := h.cfg.Routing.QueueTimeout.Std()
@@ -183,10 +189,36 @@ type pview struct {
 	period  store.QuotaPeriod
 }
 
+type shardSet struct{ run, job string }
+
+// Rebuild from durable live attempts each pass, then include successful claims
+// immediately so the next sibling sees the same load even before a worker sync.
+func (v *view) noteShard(l store.Leg, provider string) {
+	if counts := v.siblings(l); counts != nil {
+		counts[provider]++
+	}
+}
+
+func (v *view) siblings(l store.Leg) map[string]int {
+	group := l.JobSpec.ShardGroup
+	if group == "" {
+		return nil
+	}
+	if v.shards == nil {
+		v.shards = make(map[shardSet]map[string]int)
+	}
+	k := shardSet{l.RunID, group}
+	if v.shards[k] == nil {
+		v.shards[k] = make(map[string]int)
+	}
+	return v.shards[k]
+}
+
 type view struct {
-	ps   []*pview
-	byID map[string]*pview
-	est  map[[3]string]estBasis // (project, job, provider) → last passed duration
+	shards map[shardSet]map[string]int
+	ps     []*pview
+	byID   map[string]*pview
+	est    map[[3]string]estBasis // (project, job, provider) → last passed duration
 }
 
 type estBasis struct {
@@ -309,7 +341,8 @@ func (h *Hub) rank(ctx context.Context, v *view, ld store.LegDetail, now time.Ti
 	hasContainer := j.Container != nil
 	needsDocker := j.Requires.Docker || (hasContainer && j.Container.Fallback != manifest.ContainerFallbackNative)
 	leg := router.Leg{
-		Project: ld.Run.Project, Job: ld.Leg.Job, Platforms: platforms(j.Requires),
+		Siblings: v.siblings(ld.Leg),
+		Project:  ld.Run.Project, Job: ld.Leg.Job, Platforms: platforms(j.Requires),
 		Docker: needsDocker, HasContainer: hasContainer, Tags: j.Requires.Tags,
 		MinTrust: h.requiredTrust(ld.Run.Project, j), RunnableAt: ld.Leg.RunnableAt,
 		ExcludedProvider: ld.Leg.ExcludedProvider, PinnedProvider: ld.Run.Flags.Provider,
@@ -471,6 +504,7 @@ func (h *Hub) claim(ctx context.Context, v *view, ld store.LegDetail, dec router
 		return
 	}
 	p.live++
+	v.noteShard(ld.Leg, p.id)
 	if p.q != nil {
 		p.q.ReservedMin += in.EstMin
 	}

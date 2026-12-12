@@ -598,3 +598,34 @@ func TestE2E_AssignAndLogLatency(t *testing.T) {
 		t.Errorf("log line to client p95 (steady stream) = %v, budget < 2s", steadyP95)
 	}
 }
+
+func TestE2E_ShardsDetachAndCollectEachPart(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOpts{spare: true})
+	r.startWorker()
+	r.startSpare()
+	g := newRepo(t, fmt.Sprintf(`version: 1
+project: example-app
+jobs:
+  test:
+    shards: 3
+    run: [%s]
+    artifacts: ["out/**"]
+`, quoteYAML(toolLine("shard"))), nil)
+
+	res := r.run(g, "run", "test", "--detach")
+	wantExit(t, res, 0)
+	id := strings.TrimSpace(res.stdout)
+	out := t.TempDir()
+	wantExit(t, r.run(g, "run", "--attach", id, "--out", out), 0)
+	if st := r.status(g, id); len(st.Legs) != 3 {
+		t.Fatalf("expected three legs on one run, got %+v", st)
+	}
+	for i := 1; i <= 3; i++ {
+		name := fmt.Sprintf("test--%d-of-3", i)
+		got, err := os.ReadFile(filepath.Join(out, name, "out", "part.txt"))
+		if err != nil || string(got) != fmt.Sprintf("%d/3", i) {
+			t.Errorf("%s artifact: %q, %v", name, got, err)
+		}
+	}
+}

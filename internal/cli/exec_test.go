@@ -212,3 +212,23 @@ func TestExec_ResolvesDeclaredSecretsFromTheEnvironment(t *testing.T) {
 		t.Fatalf("exit %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
 	}
 }
+
+func TestExecShardRequiresConcretePart(t *testing.T) {
+	dir, _ := execRepo(t)
+	script := "echo $CIPROXY_SHARD_INDEX/$CIPROXY_SHARD_COUNT"
+	if runtime.GOOS == "windows" {
+		script = "echo \"$env:CIPROXY_SHARD_INDEX/$env:CIPROXY_SHARD_COUNT\""
+	}
+	doc := "version: 1\nproject: example-app\njobs:\n  test:\n    shards: 3\n    run:\n      - " + script + "\n"
+	if err := os.WriteFile(filepath.Join(dir, manifestFile), []byte(doc), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"test", "test--4-of-3"} {
+		if code, _, _ := execRun(t, dir, name); code != 64 {
+			t.Errorf("exec %s: %d", name, code)
+		}
+	}
+	if code, out, stderr := execRun(t, dir, "test--2-of-3"); code != 0 || !strings.Contains(out, "2/3") {
+		t.Fatalf("%d %s %s", code, out, stderr)
+	}
+}

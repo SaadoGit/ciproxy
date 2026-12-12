@@ -24,6 +24,9 @@ type Platform struct {
 
 // Leg is what Rank needs to know about the job leg to place.
 type Leg struct {
+	// Siblings is nil for an ordinary job. For a worker shard it counts live
+	// parts of the same logical job on each provider, including this pass.
+	Siblings     map[string]int
 	Project, Job string
 	// Platforms is the job's requires os×arch, in list order. Empty means any.
 	Platforms []Platform
@@ -148,6 +151,16 @@ func Rank(leg Leg, cands []Candidate, spillAfter time.Duration, now time.Time) D
 		}
 	}
 	slices.SortFunc(rs, func(a, b ranked) int {
+		if leg.Siblings != nil {
+			// Do not wake a machine just for a wider spread. Among available
+			// workers, balance parts before breaking ties by normal priority.
+			if d := cmp.Or(
+				cmp.Compare(boolInt(a.cand.Metered), boolInt(b.cand.Metered)),
+				cmp.Compare(boolInt(!a.cand.FreeNow), boolInt(!b.cand.FreeNow)),
+				cmp.Compare(leg.Siblings[a.cand.ID], leg.Siblings[b.cand.ID])); d != 0 {
+				return d
+			}
+		}
 		return cmp.Or(
 			cmp.Compare(boolInt(a.cand.OverThreshold), boolInt(b.cand.OverThreshold)),
 			cmp.Compare(effectivePriority(b.cand), effectivePriority(a.cand)),
@@ -193,7 +206,7 @@ func effectivePriority(c *Candidate) int {
 // eligible applies the §4.3 filters and returns the platform the provider would
 // run the leg on and that platform's weight.
 func eligible(leg Leg, c *Candidate, now time.Time) (Platform, float64, bool) {
-	if c.Disabled {
+	if c.Disabled || (leg.Siblings != nil && !c.IsWorker) {
 		return Platform{}, 0, false
 	}
 	if c.ID == leg.ExcludedProvider || (leg.PinnedProvider != "" && c.ID != leg.PinnedProvider) {
