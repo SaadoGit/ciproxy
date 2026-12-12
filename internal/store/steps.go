@@ -13,6 +13,13 @@ import (
 // composes them, so a rule (the leg machine of §4.2, the ledger of §4.4) has
 // one implementation whichever transition triggers it.
 
+// storedJob keeps the logical job name local to the hub. Ordinary jobs
+// retain their original JSON, even if a user chose a shard-like name and env.
+type storedJob struct {
+	manifest.Job
+	Group string `json:"shard_group,omitempty"`
+}
+
 // markSourceReady is MarkSourceReady inside t. Guard: run pending and active.
 func (t *txn) markSourceReady(runID string, in SourceReady) error {
 	run, err := one(t.ctx, t.query(), scanRun, selectRun+" WHERE id = ?", runID)
@@ -30,7 +37,7 @@ func (t *txn) markSourceReady(runID string, in SourceReady) error {
 		return err
 	}
 	for _, l := range in.Legs {
-		job, err := json.Marshal(l.Job)
+		job, err := json.Marshal(storedJob{Job: l.Job, Group: l.Job.ShardGroup})
 		if err != nil {
 			return fmt.Errorf("store: leg %s job: %w", l.Job.Name, err)
 		}
