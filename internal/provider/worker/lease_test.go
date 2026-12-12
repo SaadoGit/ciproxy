@@ -472,6 +472,15 @@ func TestLease_BundleServesPinnedCommit(t *testing.T) {
 		t.Fatalf("worker mirror has %s, want %s", got, commit)
 	}
 	wantStatus(t, w.do(http.MethodGet, "/v1/leases/a-rb/bundle", nil, w.session+1), http.StatusConflict, "bundle for a stale session")
+	warmURL := "/v1/leases/a-rb/bundle?have=" + commit
+	wantStatus(t, w.do(http.MethodGet, warmURL, nil, w.session+1), http.StatusConflict, "warm bundle for a stale session")
+	warm := w.do(http.MethodGet, warmURL, nil, w.session)
+	wantStatus(t, warm, http.StatusOK, "warm bundle")
+	if len(warm.body) >= len(r.body) {
+		t.Fatalf("warm bundle %d bytes, full %d", len(warm.body), len(r.body))
+	}
+	ok(t, os.WriteFile(path, warm.body, 0o600))
+	ok(t, gitx.FetchBundle(ctx, mirror, path))
 }
 
 func git(t *testing.T, dir string, args ...string) string {

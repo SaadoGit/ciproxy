@@ -305,13 +305,33 @@ func TestLeaseBundle_IncrementalForWorker(t *testing.T) {
 	if got, err := ResolveCommit(ctx, worker, c2); err != nil || got != c2 {
 		t.Fatalf("worker lacks c2: %q, %v", got, err)
 	}
-	// The worker already has run2's commit: the lease must still be a valid, full bundle.
-	have, _ = HaveTips(ctx, worker)
-	if err := FetchBundle(ctx, fresh, lease("run2", have)); err != nil {
-		t.Fatalf("a lease for a commit the worker holds falls back to full: %v", err)
+	// A later run at the same commit still needs its own pin in the mirror.
+	if ok, err := PinIfPresent(ctx, hub, "run3", c2); err != nil || !ok {
+		t.Fatalf("pin repeat: %v, %v", ok, err)
 	}
-	if _, err := LeaseBundle(ctx, hub, "run9", nil); err == nil {
-		t.Fatal("a lease for an unpinned run must fail")
+	have, err := HaveTips(ctx, worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repeat := lease("run3", have)
+	t.Logf("full %d bytes, exact match %d bytes", fileSize(t, full), fileSize(t, repeat))
+	if fileSize(t, repeat) > 512 {
+		t.Fatal("an exact match should carry only the header and an empty pack")
+	}
+	if err := FetchBundle(ctx, worker, repeat); err != nil || !Pinned(ctx, worker, "run3", c2) {
+		t.Fatalf("warm mirror did not receive the new pin: %v", err)
+	}
+	// A stale have must fail verification, then succeed on the worker's full retry.
+	if err := FetchBundle(ctx, fresh, repeat); !errors.Is(err, ErrNeedFull) {
+		t.Fatalf("stale mirror: want ErrNeedFull, got %v", err)
+	}
+	if err := FetchBundle(ctx, fresh, lease("run3", nil)); err != nil || !Pinned(ctx, fresh, "run3", c2) {
+		t.Fatalf("full retry failed: %v", err)
+	}
+	for _, tips := range [][]string{nil, have} {
+		if _, err := LeaseBundle(ctx, hub, "run9", tips); err == nil {
+			t.Fatal("a lease for an unpinned run must fail")
+		}
 	}
 }
 
